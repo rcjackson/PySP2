@@ -15,7 +15,7 @@ from matplotlib.backends.backend_tkagg import (FigureCanvasTkAgg,
                                                NavigationToolbar2Tk)
 from matplotlib.figure import Figure
 
-from . import model, plots
+from . import drafts, model, plots
 
 NONE = '(none)'
 
@@ -58,16 +58,23 @@ class PlotPane(ttk.Frame):
         self.toolbar = NavigationToolbar2Tk(self.canvas, self,
                                             pack_toolbar=False)
         self.toolbar.pack(side='bottom', fill='x')
-        ttk.Label(self, text='Drag to zoom to a region  |  right-click to '
-                  'reset the view', style='Muted.TLabel',
-                  font=('TkDefaultFont', 10)).pack(side='bottom', anchor='w',
-                                                   padx=6)
+        self.footer = ttk.Frame(self)
+        self.footer.pack(side='bottom', fill='x')
+        ttk.Label(self.footer, text='Drag to zoom to a region  |  '
+                  'right-click to reset the view', style='Muted.TLabel',
+                  font=('TkDefaultFont', 10)).pack(side='left', padx=6)
         self.canvas.get_tk_widget().pack(side='top', fill='both', expand=True)
         self._click_handlers = []
         self._drag = None
         self.canvas.mpl_connect('button_press_event', self._press)
         self.canvas.mpl_connect('motion_notify_event', self._motion)
         self.canvas.mpl_connect('button_release_event', self._release)
+
+    def add_actions(self, actions):
+        """Adds buttons ``[(text, command), ...]`` under the plot."""
+        for text, command in reversed(actions):
+            ttk.Button(self.footer, text=text, command=command).pack(
+                side='right', padx=2, pady=2)
 
     def show_message(self, text):
         self.figure.clear()
@@ -165,6 +172,7 @@ class PlotPane(ttk.Frame):
 class Tab(ttk.Frame):
     """Base class: controls on the left, plot in the middle, optional side."""
     kinds = None  # dataset kinds this tab can show (None = all)
+    supports_drafts = True
 
     def __init__(self, app):
         super().__init__(app.notebook)
@@ -176,6 +184,9 @@ class Tab(ttk.Frame):
         self.side.pack(side='right', fill='y')
         self.pane = PlotPane(self)
         self.pane.pack(side='left', fill='both', expand=True)
+        self.pane.add_actions([('Edit titles/labels...', self.edit_labels),
+                               ('Save draft...', app.cmd_save_draft),
+                               ('Load draft...', app.cmd_load_draft)])
 
         self.ds_var = tk.StringVar()
         ttk.Label(self.controls, text='Dataset').pack(anchor='w')
@@ -223,6 +234,38 @@ class Tab(ttk.Frame):
 
     def draw(self):
         raise NotImplementedError
+
+    # -- drafts and text editing ---------------------------------------------
+    def get_state(self):
+        """The plot settings as a JSON compatible dict (for drafts)."""
+        raise NotImplementedError
+
+    def set_state(self, state):
+        """Applies settings from :meth:`get_state` and redraws. Raises
+        ValueError if the datasets or variables are not available."""
+        raise NotImplementedError
+
+    def draft_datasets(self, state):
+        return [state['dataset']] if state.get('dataset') else []
+
+    def _use_dataset(self, name):
+        if name not in self.ds_combo['values']:
+            raise ValueError("The dataset '%s' is not available here." % name)
+        self.select_dataset(name)
+
+    @staticmethod
+    def _check_choice(value, choices, what):
+        if value not in choices:
+            raise ValueError("%s '%s' is not available in this dataset." % (
+                what, value))
+
+    def edit_labels(self):
+        if not any(drafts.editable(i)
+                   for i in drafts.axes_info(self.pane.figure)):
+            self.app.status('There is no plot to edit yet.', error=True)
+            return
+        editor = LabelEditor(self, self.pane, self.safe_draw)
+        self.wait_window(editor)
 
     def labelled_combo(self, text, var, command=None, width=30):
         ttk.Label(self.controls, text=text).pack(anchor='w')
@@ -411,6 +454,33 @@ class WaveformTab(Tab):
                 str(self.ds['time'].values[self.event])[:23]
                 if 'time' in self.ds.variables else ''), fontsize=10)
 
+    def get_state(self):
+        return {'dataset': self.ds_var.get(), 'event': self.event,
+                'filter': {'var': self.filter_var.get(),
+                           'min': self.fmin.get(), 'max': self.fmax.get()},
+                'channels': [c for c, v in self.chan_vars if v.get()],
+                'fit': bool(self.fit_var.get())}
+
+    def set_state(self, state):
+        self._use_dataset(state['dataset'])
+        flt = state['filter']
+        self._check_choice(flt['var'], self.filter_combo['values'],
+                           'Variable')
+        self.filter_var.set(flt['var'])
+        self.fmin.set(flt['min'])
+        self.fmax.set(flt['max'])
+        for c, v in self.chan_vars:
+            v.set(c in state['channels'])
+        self.fit_var.set(state['fit'])
+        self.apply_filter()
+        event = state.get('event')
+        if event is not None:
+            n = self.ds.sizes['event_index']
+            if not 0 <= event < n:
+                raise ValueError('Event %d does not exist (the dataset has '
+                                 '%d).' % (event, n))
+            self.goto_event(event)
+
     def refresh_info(self):
         self.info.delete(*self.info.get_children())
         if self.ds is None or self.event is None:
@@ -471,6 +541,26 @@ class ScatterTab(Tab):
             self.hint.configure(
                 text='Double-click a point to open its waveform.'
                 if model.classify(ds) == model.WAVEFORM else '')
+        self.safe_draw()
+
+    def get_state(self):
+        return {'dataset': self.ds_var.get(), 'mode': self.mode.get(),
+                'x': self.x_var.get(), 'y': self.y_var.get(),
+                'color': self.c_var.get(), 'logx': bool(self.logx.get()),
+                'logy': bool(self.logy.get()), 'bins': int(self.bins.get())}
+
+    def set_state(self, state):
+        self._use_dataset(state['dataset'])
+        for key, combo in (('x', self.x_combo), ('y', self.y_combo),
+                           ('color', self.c_combo)):
+            self._check_choice(state[key], combo['values'], 'Variable')
+        self.mode.set(state['mode'])
+        self.x_var.set(state['x'])
+        self.y_var.set(state['y'])
+        self.c_var.set(state['color'])
+        self.logx.set(state['logx'])
+        self.logy.set(state['logy'])
+        self.bins.set(state['bins'])
         self.safe_draw()
 
     @staticmethod
@@ -649,6 +739,37 @@ class TimeSeriesTab(Tab):
         self.fill_list()
         self.safe_draw()
 
+    # -- drafts -------------------------------------------------------------
+    def get_state(self):
+        return {'dataset': self.ds_var.get(),
+                'lines': [list(x) for x in self.selected],
+                'layout': self.layout.get(),
+                'markers': bool(self.markers.get())}
+
+    def draft_datasets(self, state):
+        names = []
+        for dsname, _ in state['lines']:
+            if dsname not in names:
+                names.append(dsname)
+        return names
+
+    def set_state(self, state):
+        lines = [tuple(x) for x in state['lines']]
+        for dsname, var in lines:
+            ds = self.session.get(dsname)
+            if ds is None:
+                raise ValueError("The dataset '%s' is not loaded." % dsname)
+            self._check_choice(var, model.scalar_vars(ds, numeric_only=True),
+                               "Variable in '%s'" % dsname)
+        self.layout.set(state['layout'])
+        self.markers.set(state['markers'])
+        self.selected = lines
+        if state.get('dataset') in self.ds_combo['values']:
+            self.select_dataset(state['dataset'])
+        self.fill_lines()
+        self.fill_list()
+        self.safe_draw()
+
     # -- drawing ------------------------------------------------------------
     def series(self):
         several = len({d for d, _ in self.selected}) > 1
@@ -727,6 +848,26 @@ class PSDTab(Tab):
                                    self.time_index, self.logc.get(),
                                    self.logy.get(), self.logv.get())
 
+    def get_state(self):
+        return {'dataset': self.ds_var.get(), 'var': self.var.get(),
+                'logc': bool(self.logc.get()), 'logy': bool(self.logy.get()),
+                'logv': bool(self.logv.get()), 'time_index': self.time_index}
+
+    def set_state(self, state):
+        self._use_dataset(state['dataset'])
+        self._check_choice(state['var'], self.var_combo['values'],
+                           'Distribution')
+        idx = state.get('time_index')
+        if idx is not None and not 0 <= idx < self.ds.sizes['time']:
+            raise ValueError('Time step %d does not exist (the dataset has '
+                             '%d).' % (idx, self.ds.sizes['time']))
+        self.var.set(state['var'])
+        self.logc.set(state['logc'])
+        self.logy.set(state['logy'])
+        self.logv.set(state['logv'])
+        self.time_index = idx
+        self.safe_draw()
+
     def on_click(self, event):
         if (self.axes is None or event.inaxes is not self.axes[0]
                 or self.pane.toolbar.mode or event.xdata is None):
@@ -740,6 +881,8 @@ class PSDTab(Tab):
 
 # ---------------------------------------------------------------------------
 class InfoTab(Tab):
+    supports_drafts = False
+
     def __init__(self, app):
         super().__init__(app)
         cols = ('dims', 'shape', 'dtype', 'units', 'long_name')
@@ -793,6 +936,84 @@ class InfoTab(Tab):
 
     def safe_draw(self):
         pass
+
+
+# ---------------------------------------------------------------------------
+class LabelEditor(tk.Toplevel):
+    """Dialog to edit the figure title and the titles/labels of each plot."""
+
+    def __init__(self, master, pane, on_reset):
+        super().__init__(master)
+        self.title('Edit titles and labels')
+        self.transient(master)
+        self.pane, self.on_reset = pane, on_reset
+        self.infos = [i for i in drafts.axes_info(pane.figure)
+                      if i['kind'] != drafts.HIDDEN]
+        self.suptitle = tk.StringVar(value=pane.figure.get_suptitle())
+        ttk.Label(self, text='Figure title').grid(row=0, column=0, padx=8,
+                                                  pady=(8, 4), sticky='w')
+        ttk.Entry(self, textvariable=self.suptitle, width=60).grid(
+            row=0, column=1, columnspan=3, padx=8, pady=(8, 4), sticky='ew')
+        for col, text in enumerate(('Plot', 'Title', 'X label', 'Y label')):
+            ttk.Label(self, text=text, font=('TkDefaultFont', 11, 'bold')
+                      ).grid(row=1, column=col, padx=8, pady=(8, 2),
+                             sticky='w')
+        self.vars = {}
+        mains = 0
+        for row, info in enumerate(self.infos, start=2):
+            if info['kind'] == drafts.MAIN:
+                mains += 1
+                name = 'Plot %d' % mains
+            elif info['kind'] == drafts.TWIN:
+                name = 'Plot %d, extra y-axis' % mains
+            else:
+                name = 'Colour bar'
+            ttk.Label(self, text=name).grid(row=row, column=0, padx=8,
+                                            pady=2, sticky='w')
+            for col, field in enumerate(('title', 'xlabel', 'ylabel'),
+                                        start=1):
+                var = tk.StringVar(value=info[field])
+                self.vars[(info['index'], field)] = var
+                ttk.Entry(self, textvariable=var, width=28,
+                          state='normal' if field in drafts.editable(info)
+                          else 'disabled').grid(row=row, column=col, padx=4,
+                                                pady=2)
+        last = len(self.infos) + 2
+        ttk.Label(self, text='Changes apply to this plot until it is redrawn '
+                  '(for example when a setting changes). Use Save draft to '
+                  'keep them.', style='Muted.TLabel').grid(
+            row=last, column=0, columnspan=4, padx=8, pady=(8, 0),
+            sticky='w')
+        btns = ttk.Frame(self)
+        btns.grid(row=last + 1, column=0, columnspan=4, pady=10)
+        ttk.Button(btns, text='OK', command=self.ok).pack(side='left',
+                                                          padx=4)
+        ttk.Button(btns, text='Apply', command=self.apply).pack(side='left',
+                                                                padx=4)
+        ttk.Button(btns, text='Reset to defaults',
+                   command=self.reset).pack(side='left', padx=4)
+        ttk.Button(btns, text='Cancel', command=self.destroy).pack(
+            side='left', padx=4)
+        self.grab_set()
+
+    def apply(self):
+        rows = []
+        for info in self.infos:
+            row = {'index': info['index'], 'kind': info['kind'],
+                   'title_loc': info['title_loc']}
+            for field in drafts.editable(info):
+                row[field] = self.vars[(info['index'], field)].get()
+            rows.append(row)
+        drafts.apply_text(self.pane.figure, self.suptitle.get(), rows)
+        self.pane.canvas.draw_idle()
+
+    def ok(self):
+        self.apply()
+        self.destroy()
+
+    def reset(self):
+        self.destroy()
+        self.on_reset()
 
 
 # ---------------------------------------------------------------------------
@@ -892,6 +1113,19 @@ class App(tk.Tk):
         analysis.add_command(label='Compute size distributions...',
                              command=self.cmd_psd)
         bar.add_cascade(label='Analysis', menu=analysis)
+        figure = tk.Menu(bar, tearoff=False)
+        figure.add_command(label='Edit titles and labels...',
+                           command=lambda: self._figure_tab(
+                               lambda t: t.edit_labels()))
+        figure.add_command(label='Save image...',
+                           command=lambda: self._figure_tab(
+                               lambda t: t.pane.toolbar.save_figure()))
+        figure.add_separator()
+        figure.add_command(label='Save draft figure...',
+                           command=self.cmd_save_draft)
+        figure.add_command(label='Load draft figure...',
+                           command=self.cmd_load_draft)
+        bar.add_cascade(label='Figure', menu=figure)
         self.config(menu=bar)
 
     def _build_status(self):
@@ -1085,7 +1319,8 @@ class App(tk.Tk):
                 if kind == 'config':
                     self.session.set_config(obj, path)
                     continue
-                last = self.session.add(os.path.basename(path), obj)
+                last = self.session.add(os.path.basename(path), obj,
+                                        model.recipe_open(path))
                 if path.lower().endswith('.sp2b') and \
                         self.session.config is None:
                     ini = model.find_sibling_ini(path)
@@ -1105,8 +1340,10 @@ class App(tk.Tk):
         name = os.path.basename(paths[0]) + (
             ' +%d more' % (len(paths) - 1) if len(paths) > 1 else '')
 
+        recipe = model.recipe_open_dat(list(paths), dat_type)
+
         def done(ds):
-            self.show_dataset(self.session.add(name, ds))
+            self.show_dataset(self.session.add(name, ds, recipe))
         self.run_task('Loading...',
                       lambda: model.load_dat(list(paths), dat_type, self.report), done)
 
@@ -1206,13 +1443,16 @@ class App(tk.Tk):
             return
         cal = self.session.active_calibration()
         label = self.session.calibration_name()
+        recipe = model.recipe_process(
+            self.session.source_of(name), self.session.config_path,
+            self.session.calibration_path)
         self.run_task(
             'Fitting waveforms and calculating sizes and masses '
             '(calibration: %s)...' % label,
             lambda: model.process_waveforms(ds, config, cal, None,
                                             self.report),
-            lambda res: self.show_dataset(
-                self.session.add(name + ' (processed)', self._tag(res))))
+            lambda res: self.show_dataset(self.session.add(
+                name + ' (processed)', self._tag(res), recipe)))
 
     def cmd_calibrate(self):
         name = self.selected_name()
@@ -1225,12 +1465,14 @@ class App(tk.Tk):
                 'with File > Open particle .dat.')
             return
         cal = self.session.active_calibration()
+        recipe = model.recipe_calibrate(self.session.source_of(name),
+                                        self.session.calibration_path)
         self.run_task(
             'Calculating sizes and masses (calibration: %s)...' %
             self.session.calibration_name(),
             lambda: model.calibrate_particles(ds, cal),
-            lambda res: self.show_dataset(
-                self.session.add(name + ' (calibrated)', self._tag(res))))
+            lambda res: self.show_dataset(self.session.add(
+                name + ' (calibrated)', self._tag(res), recipe)))
 
     def cmd_save_dat(self):
         name = self.selected_name()
@@ -1246,6 +1488,123 @@ class App(tk.Tk):
                 messagebox.showerror('Error', str(exc))
             else:
                 self.status('Wrote %s' % path)
+
+    # -- draft figures ---------------------------------------------------
+    def current_tab(self):
+        return self.nametowidget(self.notebook.select())
+
+    def _figure_tab(self, action):
+        tab = self.current_tab()
+        if not tab.supports_drafts:
+            messagebox.showinfo('Figure', 'This tab has no figure.')
+            return
+        action(tab)
+
+    def save_draft(self, path):
+        """Saves the current tab's plot as a draft figure."""
+        tab = self.current_tab()
+        if not tab.supports_drafts:
+            raise ValueError('This tab has no figure to save.')
+        if not tab.pane.figure.axes:
+            raise ValueError('There is no plot to save yet.')
+        state = tab.get_state()
+        names = tab.draft_datasets(state)
+        drafts.save_draft(path, self.notebook.tab(tab, 'text'), state,
+                          tab.pane.figure, names,
+                          {n: self.session.source_of(n) for n in names})
+
+    def load_draft(self, path, on_loaded=None):
+        """
+        Restores a draft figure. Datasets that the draft used and that are
+        not loaded are recreated from the file paths and processing steps
+        saved with it (in the background if that takes a while, in which
+        case the figure appears when they are ready). ``on_loaded`` is called
+        when the figure has been restored. Raises ValueError (before
+        anything is changed) if the draft cannot be restored.
+        """
+        draft = drafts.load_draft(path)
+        tab = self.tabs.get(draft['tab'])
+        if tab is None or not tab.supports_drafts:
+            raise ValueError("The draft was made in a '%s' tab, which does "
+                             "not exist." % draft['tab'])
+        missing = [d for d in draft['datasets']
+                   if d not in self.session.datasets]
+        recipes = {d: draft['sources'].get(d) for d in missing}
+        unknown = [d for d, r in recipes.items() if not r]
+        if unknown:
+            raise ValueError(
+                'Open these datasets first (the draft does not say how to '
+                'recreate them; datasets are matched by name):\n' +
+                '\n'.join(unknown))
+        resolve = model.make_resolver(os.path.dirname(os.path.abspath(path)))
+        absent = model.missing_files(list(recipes.values()), resolve)
+        if absent:
+            raise ValueError('These files are needed by the draft but cannot '
+                             'be found:\n' + '\n'.join(absent))
+
+        def apply():
+            self.notebook.select(tab)
+            tab.set_state(draft['settings'])
+            drafts.restore(tab.pane.figure, draft['figure'])
+            # Back/Home return to the full view, not the loaded zoom
+            tab.pane.toolbar.push_current()
+            tab.pane.canvas.draw_idle()
+            if on_loaded:
+                on_loaded()
+
+        if not missing:
+            apply()
+            return
+        # datasets that are already open are reused, not made again
+        have = {model.recipe_key(r): self.session.datasets[n]
+                for n, r in self.session.sources.items()
+                if n in self.session.datasets}
+
+        def build():
+            return {n: model.rebuild(r, resolve, have, self.report)
+                    for n, r in recipes.items()}
+
+        def done(built):
+            try:
+                for name, ds in built.items():
+                    self.session.add(name, ds, recipes[name])
+                apply()
+            except (ValueError, KeyError) as exc:
+                self.status(str(exc), error=True)
+                messagebox.showerror('Load draft', str(exc))
+        self.run_task('Opening the %d dataset(s) used by the draft...' %
+                      len(missing), build, done)
+
+    def cmd_save_draft(self):
+        tab = self.current_tab()
+        if not tab.supports_drafts:
+            messagebox.showinfo('Save draft', 'This tab has no figure.')
+            return
+        path = filedialog.asksaveasfilename(
+            title='Save draft figure', defaultextension='.json',
+            initialfile='figure-draft.json',
+            filetypes=[('PySP2 draft figure', '*.json')])
+        if not path:
+            return
+        try:
+            self.save_draft(path)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('Save draft', str(exc))
+        else:
+            self.status('Saved draft figure %s' % path)
+
+    def cmd_load_draft(self):
+        path = filedialog.askopenfilename(
+            title='Load draft figure',
+            filetypes=[('PySP2 draft figure', '*.json'),
+                       ('All files', '*.*')])
+        if not path:
+            return
+        try:
+            self.load_draft(path, lambda: self.status(
+                'Loaded draft figure %s' % os.path.basename(path)))
+        except (ValueError, OSError, KeyError) as exc:
+            messagebox.showerror('Load draft', str(exc))
 
     # -- ARM aossp2.a0 / .dat conversion -----------------------------------
     a0_meta = {}  # remembered between commands
@@ -1425,7 +1784,8 @@ class App(tk.Tk):
                     'Convert', 'Open the %d .dat file(s) now?' % len(dats)):
                 self.show_dataset(self.session.add(
                     '%d .dat file(s)' % len(dats),
-                    model.load_dat(dats, 'particle')))
+                    model.load_dat(dats, 'particle'),
+                    model.recipe_open_dat(dats, 'particle')))
         self.run_task('Converting %d file(s)...' % len(paths), work, done)
 
     def cmd_dat_to_a0(self):
@@ -1553,13 +1913,16 @@ class App(tk.Tk):
                 return
             paths, out_dir = list(files), out.get() if write.get() else None
             cal = self.session.active_calibration()
+            recipe = model.recipe_batch(paths, self.session.config_path,
+                                        self.session.calibration_path)
             win.destroy()
             self.run_task(
                 'Processing %d file(s)...' % len(paths),
                 lambda: model.run_batch(paths, config, cal, out_dir,
                                         self.report),
                 lambda res: self.show_dataset(self.session.add(
-                    '%d file(s) (particles)' % len(paths), self._tag(res))))
+                    '%d file(s) (particles)' % len(paths), self._tag(res),
+                    recipe)))
         row = ttk.Frame(win)
         row.grid(row=4, column=0, columnspan=3, pady=12)
         ttk.Button(row, text='Run', command=run).pack(side='left', padx=4)
@@ -1587,6 +1950,10 @@ class App(tk.Tk):
             return
         part, hk, interval = opts
         cal = self.session.active_calibration()
+        recipe = model.recipe_psd(
+            self.session.source_of(part), self.session.source_of(hk),
+            self.session.config_path, self.session.calibration_path,
+            interval)
         self.run_task(
             'Computing size distributions (calibration: %s)...' %
             self.session.calibration_name(),
@@ -1594,7 +1961,7 @@ class App(tk.Tk):
                 self.session.get(part), self.session.get(hk), config,
                 interval, cal),
             lambda res: self.show_dataset(self.session.add(
-                part + ' (size distributions)', self._tag(res))))
+                part + ' (size distributions)', self._tag(res), recipe)))
 
     def _psd_dialog(self, parts, hks):
         win = tk.Toplevel(self)

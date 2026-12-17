@@ -170,6 +170,7 @@ class Session:
 
     def __init__(self):
         self.datasets = {}
+        self.sources = {}  # name -> recipe that rebuilds the dataset
         self.config = None
         self.config_path = None
         self.calibration = None  # DMTGlobals loaded from a .cal file
@@ -187,24 +188,34 @@ class Session:
         return [n for n, ds in self.datasets.items()
                 if kinds is None or classify(ds) in kinds]
 
-    def add(self, name, ds):
-        """Adds a dataset, making the name unique. Returns the final name."""
+    def add(self, name, ds, source=None):
+        """
+        Adds a dataset, making the name unique. Returns the final name.
+        ``source`` is the recipe (see :func:`rebuild`) that recreates it.
+        """
         base, i = name, 2
         while name in self.datasets:
             name = '%s (%d)' % (base, i)
             i += 1
         self.datasets[name] = ds
+        if source is not None:
+            self.sources[name] = source
         self._notify()
         return name
 
+    def source_of(self, name):
+        return self.sources.get(name)
+
     def remove(self, name):
         self.datasets.pop(name, None)
+        self.sources.pop(name, None)
         self._notify()
 
     def remove_many(self, names):
         """Removes several datasets, notifying listeners once."""
         for name in names:
             self.datasets.pop(name, None)
+            self.sources.pop(name, None)
         self._notify()
 
     def get(self, name):
@@ -913,3 +924,172 @@ def convert_dat_to_a0(paths, out_dir, meta, config=None, dod_file=None,
                                                   a0_filename(out))))
         _say(report, '%s done.' % name, i, len(paths))
     return written, unfilled
+
+
+# -- recipes: how a dataset was made, so that it can be made again -------------
+# A recipe is a JSON compatible dict, for example
+#   {'op': 'open', 'path': '/data/x.sp2b'}
+#   {'op': 'process', 'input': <recipe>, 'config': 'x.ini',
+#    'calibration': 'my.cal' or None}
+# Inputs are nested, so a recipe is self-contained.
+
+def recipe_open(path):
+    return {'op': 'open', 'path': os.path.abspath(path)}
+
+
+def recipe_open_dat(paths, dat_type):
+    return {'op': 'open_dat', 'dat_type': dat_type,
+            'paths': [os.path.abspath(p) for p in paths]}
+
+
+def recipe_process(source, config_path, calibration_path):
+    return _derived('process', source, config_path, calibration_path)
+
+
+def recipe_calibrate(source, calibration_path):
+    return _derived('calibrate', source, None, calibration_path)
+
+
+def recipe_psd(particles, hk, config_path, calibration_path, interval):
+    if particles is None or hk is None:
+        return None
+    return {'op': 'psd', 'particles': particles, 'hk': hk,
+            'config': _abs(config_path), 'calibration': _abs(calibration_path),
+            'interval': int(interval)}
+
+
+def recipe_batch(paths, config_path, calibration_path):
+    return {'op': 'batch', 'paths': [os.path.abspath(p) for p in paths],
+            'config': _abs(config_path), 'calibration': _abs(calibration_path)}
+
+
+def _abs(path):
+    return os.path.abspath(path) if path else None
+
+
+def _derived(op, source, config_path, calibration_path):
+    if source is None:
+        return None  # the input cannot be recreated, so neither can this
+    out = {'op': op, 'input': source, 'calibration': _abs(calibration_path)}
+    if op == 'process':
+        out['config'] = _abs(config_path)
+    return out
+
+
+def recipe_key(recipe):
+    import json
+    return json.dumps(recipe, sort_keys=True)
+
+
+def recipe_paths(recipe):
+    """Every file a recipe needs (recursively)."""
+    paths = []
+    if not recipe:
+        return paths
+    for key in ('path', 'config', 'calibration'):
+        if recipe.get(key):
+            paths.append(recipe[key])
+    paths += recipe.get('paths', [])
+    for key in ('input', 'particles', 'hk'):
+        if key in recipe:
+            paths += recipe_paths(recipe[key])
+    return paths
+
+
+def make_resolver(folder=None):
+    """
+    Returns ``resolve(path)`` giving the path if the file exists, otherwise a
+    file of the same name next to ``folder`` (where the draft is), otherwise
+    None.
+    """
+    def resolve(path):
+        if os.path.exists(path):
+            return path
+        if folder:
+            moved = os.path.join(folder, os.path.basename(path))
+            if os.path.exists(moved):
+                return moved
+        return None
+    return resolve
+
+
+def missing_files(recipes, resolve):
+    """Files needed by the recipes that cannot be found."""
+    missing = []
+    for recipe in recipes:
+        for path in recipe_paths(recipe):
+            if resolve(path) is None and path not in missing:
+                missing.append(path)
+    return missing
+
+
+def rebuild(recipe, resolve=None, have=None, report=None):
+    """
+    Recreates a dataset from its recipe.
+
+    Parameters
+    ----------
+    resolve : callable
+        ``resolve(path)`` maps a recorded path to an existing one (see
+        :func:`make_resolver`); defaults to using the paths as they are.
+    have : dict
+        ``{recipe_key: dataset}`` of datasets that already exist and are
+        reused instead of being made again. Datasets made on the way are
+        added to it.
+    """
+    resolve = resolve or (lambda p: p)
+    have = have if have is not None else {}
+    key = recipe_key(recipe)
+    if key in have:
+        return have[key]
+
+    def need(path):
+        found = resolve(path)
+        if found is None:
+            raise FileNotFoundError('File not found: %s' % path)
+        return found
+
+    def sub(name):
+        return rebuild(recipe[name], resolve, have, report)
+
+    def calibration():
+        path = recipe.get('calibration')
+        return load_calibration(need(path))[0] if path else None
+
+    def config():
+        if not recipe.get('config'):
+            raise ValueError('The recipe needs a probe configuration (.ini) '
+                             'but none was recorded.')
+        return load_file(need(recipe['config']))[1]
+
+    op = recipe['op']
+    if op == 'open':
+        _say(report, 'Reading %s...' % os.path.basename(recipe['path']))
+        kind, ds = load_file(need(recipe['path']))
+        if kind != 'dataset':
+            raise ValueError('%s is not a data file.' % recipe['path'])
+    elif op == 'open_dat':
+        ds = load_dat([need(p) for p in recipe['paths']], recipe['dat_type'],
+                      report)
+    elif op == 'process':
+        ds = process_waveforms(sub('input'), config(), calibration(), None,
+                               report)
+    elif op == 'calibrate':
+        _say(report, 'Calculating particle sizes and masses...')
+        ds = calibrate_particles(sub('input'), calibration())
+    elif op == 'psd':
+        parts, hk = sub('particles'), sub('hk')
+        _say(report, 'Computing size distributions...')
+        ds = process_size_distributions(parts, hk, config(), recipe['interval'],
+                                        calibration())
+    elif op == 'batch':
+        ds = run_batch([need(p) for p in recipe['paths']], config(),
+                       calibration(), None, report)
+    else:
+        raise ValueError('Unknown recipe %r' % op)
+    if op != 'open' and op != 'open_dat':
+        ds.attrs['calibration'] = (os.path.basename(recipe['calibration'])
+                                   if recipe.get('calibration')
+                                   else 'DMTGlobals defaults')
+    have[key] = ds
+    return ds

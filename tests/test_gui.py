@@ -1,3 +1,4 @@
+import json
 import os
 
 import matplotlib
@@ -7,7 +8,7 @@ import xarray as xr
 from matplotlib.figure import Figure
 
 import pysp2
-from pysp2.gui import model, plots
+from pysp2.gui import drafts, model, plots
 
 matplotlib.use("Agg")
 
@@ -1091,3 +1092,564 @@ def test_rubber_band_shows_during_drag_and_is_removed(zoom_app):
     assert [int(c) for c in widget.coords(item)] == [140, 120, 240, 160]
     send('button_release_event', 0.7, 0.6)
     assert set(widget.find_all()) == before
+
+
+# -- editing titles/labels and draft figures -----------------------------------
+def test_axes_info_kinds_and_titles(processed, hk):
+    fig = Figure(layout='constrained')
+    plots.plot_scatter(fig, processed, 'PkHt_ch0', 'PkHt_ch1',
+                       color='PkHt_ch2')
+    kinds = [i['kind'] for i in drafts.axes_info(fig)]
+    assert kinds == [drafts.MAIN, drafts.COLORBAR]
+    info = drafts.axes_info(fig)[0]
+    assert info['title'].endswith('points') and info['title_loc'] == 'left'
+    assert info['xlabel'] == 'PkHt_ch0' and info['ylabel'] == 'PkHt_ch1'
+    assert drafts.editable(info) == ('title', 'xlabel', 'ylabel')
+    assert drafts.editable(drafts.axes_info(fig)[1]) == ('ylabel',)
+
+    fig = Figure(layout='constrained')
+    plots.plot_series(fig, [(hk, 'YAG Power', 'a'), (hk, 'Chamber Temp', 'b')],
+                      plots.LAYOUT_AXES)
+    infos = drafts.axes_info(fig)
+    assert [i['kind'] for i in infos] == [drafts.MAIN, drafts.TWIN]
+    assert drafts.editable(infos[1]) == ('ylabel',)
+
+    fig = Figure()
+    plots.plot_waveforms(fig, processed, 0, [])  # message only: no plot
+    assert [i['kind'] for i in drafts.axes_info(fig)] == [drafts.HIDDEN]
+
+
+def test_apply_text_changes_only_what_is_editable(processed):
+    fig = Figure(layout='constrained')
+    plots.plot_scatter(fig, processed, 'PkHt_ch0', 'PkHt_ch1',
+                       color='PkHt_ch2')
+    infos = drafts.axes_info(fig)
+    infos[0].update(title='My title', xlabel='Scatter [counts]',
+                    ylabel='Incandescence [counts]')
+    infos[1].update(ylabel='Third channel', title='ignored', xlabel='ignored')
+    drafts.apply_text(fig, 'Figure heading', infos)
+    ax, cbar = fig.axes
+    assert fig.get_suptitle() == 'Figure heading'
+    assert ax.get_title(loc='left') == 'My title'  # stays where it was
+    assert ax.get_title(loc='center') == ''
+    assert ax.get_xlabel() == 'Scatter [counts]'
+    assert ax.get_ylabel() == 'Incandescence [counts]'
+    assert cbar.get_ylabel() == 'Third channel'
+    assert cbar.get_title() == '' and cbar.get_xlabel() == ''
+    # an emptied label really clears it
+    infos[0].update(title='', ylabel='')
+    drafts.apply_text(fig, None, infos[:1])
+    assert ax.get_title(loc='left') == '' and ax.get_ylabel() == ''
+    assert fig.get_suptitle() == 'Figure heading'  # None leaves it alone
+    fig.savefig(os.devnull, format='png')  # still renders
+
+
+def test_capture_and_restore_text_and_zoom(processed):
+    fig = Figure(layout='constrained')
+    plots.plot_scatter(fig, processed, 'PkHt_ch0', 'PkHt_ch1')
+    infos = drafts.axes_info(fig)
+    infos[0].update(title='Edited', xlabel='Edited x')
+    drafts.apply_text(fig, 'Super', infos)
+    fig.axes[0].set_xlim(100, 5000)
+    fig.axes[0].set_ylim(50, 9000)
+    state = json.loads(json.dumps(drafts.capture(fig)))  # via JSON
+
+    fresh = Figure(layout='constrained')
+    plots.plot_scatter(fresh, processed, 'PkHt_ch0', 'PkHt_ch1')
+    drafts.restore(fresh, state)
+    ax = fresh.axes[0]
+    assert fresh.get_suptitle() == 'Super'
+    assert ax.get_title(loc='left') == 'Edited'
+    assert ax.get_xlabel() == 'Edited x'
+    assert ax.get_xlim() == (100, 5000) and ax.get_ylim() == (50, 9000)
+
+    # a structurally different figure is left alone instead of failing
+    other = Figure()
+    other.add_subplot(111)
+    other.add_subplot(212)
+    state['axes'][0]['kind'] = drafts.TWIN
+    drafts.restore(other, state)
+    assert other.axes[0].get_xlabel() == ''
+
+
+def test_draft_file_roundtrip_and_validation(processed, tmp_path):
+    fig = Figure()
+    plots.plot_scatter(fig, processed, 'PkHt_ch0', 'PkHt_ch1')
+    path = str(tmp_path / 'd.json')
+    drafts.save_draft(path, 'Scatter / histogram',
+                      {'x': 'PkHt_ch0', 'bins': np.int64(50),
+                       'ratio': np.float64(0.5)}, fig, ['p'])
+    draft = drafts.load_draft(path)
+    assert draft['tab'] == 'Scatter / histogram' and draft['datasets'] == ['p']
+    assert draft['settings']['bins'] == 50 and draft['version'] == 1
+    assert draft['figure']['axes'][0]['xlabel'] == 'PkHt_ch0'
+
+    bad = tmp_path / 'bad.json'
+    bad.write_text('not json at all')
+    with pytest.raises(ValueError, match='not a readable'):
+        drafts.load_draft(str(bad))
+    bad.write_text('{"hello": 1}')
+    with pytest.raises(ValueError, match='not a PySP2 draft'):
+        drafts.load_draft(str(bad))
+    bad.write_text('[1, 2]')
+    with pytest.raises(ValueError, match='not a PySP2 draft'):
+        drafts.load_draft(str(bad))
+    bad.write_text(json.dumps({'format': drafts.FORMAT, 'version': 99}))
+    with pytest.raises(ValueError, match='newer version'):
+        drafts.load_draft(str(bad))
+    bad.write_text(json.dumps({'format': drafts.FORMAT, 'version': 1,
+                               'tab': 'x'}))
+    with pytest.raises(ValueError, match="no 'datasets'"):
+        drafts.load_draft(str(bad))
+    with pytest.raises(ValueError, match='not a readable'):
+        drafts.load_draft(str(tmp_path / 'missing.json'))
+
+
+@pytest.fixture
+def draft_app(processed, hk, config):
+    tk = pytest.importorskip('tkinter')
+    from pysp2.gui.app import App
+    try:
+        app = App()
+    except tk.TclError:
+        pytest.skip('no display available')
+    app.session.add('p', processed)
+    app.session.add('hk', hk)
+    app.session.add('psd', model.process_size_distributions(
+        processed, hk, config, 60))
+    yield app
+    app.destroy()
+
+
+def _label_editor(app, tab, suptitle=None, fields=None):
+    """Opens the label editor (non-modal here) and sets its fields."""
+    from pysp2.gui.app import LabelEditor
+    editor = LabelEditor(tab, tab.pane, tab.safe_draw)
+    if suptitle is not None:
+        editor.suptitle.set(suptitle)
+    for (idx, field), value in (fields or {}).items():
+        editor.vars[(idx, field)].set(value)
+    return editor
+
+
+def test_label_editor_applies_edits(draft_app):
+    app = draft_app
+    tab = app.tabs['Scatter / histogram']
+    tab.select_dataset('p')
+    tab.c_var.set('PkHt_ch2')
+    tab.safe_draw()
+    editor = _label_editor(app, tab, suptitle='Draft 1')
+    editor.vars[(0, 'title')].set('Peak heights')
+    editor.vars[(0, 'xlabel')].set('Scattering [counts]')
+    editor.vars[(1, 'ylabel')].set('Channel 2')
+    # fields that cannot be edited are disabled
+    from tkinter import ttk
+    disabled = [w for w in editor.winfo_children()
+                if isinstance(w, ttk.Entry) and str(w.cget('state')) ==
+                'disabled']
+    assert len(disabled) == 2  # colour bar title and x label
+    editor.ok()
+    fig = tab.pane.figure
+    assert fig.get_suptitle() == 'Draft 1'
+    assert fig.axes[0].get_title(loc='left') == 'Peak heights'
+    assert fig.axes[0].get_xlabel() == 'Scattering [counts]'
+    assert fig.axes[1].get_ylabel() == 'Channel 2'
+
+    # 'Reset to defaults' redraws the plot
+    editor = _label_editor(app, tab)
+    editor.reset()
+    assert tab.pane.figure.axes[0].get_xlabel() == 'PkHt_ch0'
+    assert tab.pane.figure.get_suptitle() == ''
+
+
+def test_edit_labels_without_a_plot_reports_it(draft_app):
+    tab = draft_app.tabs['Waveforms']
+    tab.pane.show_message('nothing')
+    tab.edit_labels()  # must not open a (modal) dialog
+    assert 'no plot' in draft_app.status_label['text']
+
+
+def test_draft_roundtrip_scatter(draft_app, tmp_path):
+    app = draft_app
+    tab = app.tabs['Scatter / histogram']
+    tab.select_dataset('p')
+    tab.x_var.set('PkHt_ch0')
+    tab.y_var.set('PkHt_ch1')
+    tab.c_var.set('PkHt_ch2')
+    tab.logx.set(True)
+    tab.bins.set(33)
+    tab.safe_draw()
+    tab.pane.canvas.draw()
+    _label_editor(app, tab, 'Draft', {(0, 'xlabel'): 'X!'}).ok()
+    tab.pane.figure.axes[0].set_xlim(200, 3000)
+    app.notebook.select(tab)
+    path = str(tmp_path / 'scatter.json')
+    app.save_draft(path)
+
+    # change everything, even the tab, then load the draft
+    tab.logx.set(False)
+    tab.x_var.set('PkHt_ch2')
+    tab.c_var.set('(none)')
+    tab.bins.set(10)
+    tab.safe_draw()
+    app.notebook.select(app.tabs['Time series'])
+    app.load_draft(path)
+    assert app.notebook.select() == str(tab)
+    assert tab.logx.get() and tab.x_var.get() == 'PkHt_ch0'
+    assert tab.c_var.get() == 'PkHt_ch2' and tab.bins.get() == 33
+    fig = tab.pane.figure
+    assert fig.get_suptitle() == 'Draft'
+    assert fig.axes[0].get_xlabel() == 'X!'
+    assert fig.axes[0].get_xlim() == pytest.approx((200, 3000))
+    # the toolbar's Back/Home lead to the full view, not the loaded zoom
+    tab.pane.toolbar.home()
+    assert fig.axes[0].get_xlim() != pytest.approx((200, 3000))
+
+
+def test_draft_roundtrip_timeseries_psd_and_waveforms(draft_app, tmp_path):
+    app = draft_app
+    # time series with lines from two datasets
+    ts = app.tabs['Time series']
+    ts.selected = [('hk', 'YAG Power'), ('p', 'PkHt_ch0')]
+    ts.layout.set('overlay')
+    ts.markers.set(True)
+    ts.select_dataset('hk')
+    ts.safe_draw()
+    app.notebook.select(ts)
+    path = str(tmp_path / 'ts.json')
+    app.save_draft(path)
+    assert drafts.load_draft(path)['datasets'] == ['hk', 'p']
+    ts.selected = []
+    ts.layout.set('panels')
+    ts.markers.set(False)
+    ts.safe_draw()
+    app.load_draft(path)
+    assert ts.selected == [('hk', 'YAG Power'), ('p', 'PkHt_ch0')]
+    assert ts.layout.get() == 'overlay' and ts.markers.get()
+    assert len(ts.pane.figure.axes) == 1
+
+    # size distribution with a selected time and log axes
+    psd = app.tabs['Size distributions']
+    psd.select_dataset('psd')
+    psd.logv.set(True)
+    psd.logy.set(True)
+    psd.time_index = 4
+    psd.safe_draw()
+    app.notebook.select(psd)
+    path = str(tmp_path / 'psd.json')
+    app.save_draft(path)
+    psd.logv.set(False)
+    psd.logy.set(False)
+    psd.time_index = None
+    app.load_draft(path)
+    assert psd.logv.get() and psd.logy.get() and psd.time_index == 4
+    assert psd.axes[1].get_yscale() == 'log'
+
+    # waveforms: a record of a filtered list with chosen channels
+    wf = app.tabs['Waveforms']
+    wf.select_dataset('p')
+    wf.filter_var.set('PkHt_ch0')
+    wf.fmin.set('2000')
+    wf.apply_filter()
+    wf.show(2)
+    event = wf.event
+    for c, v in wf.chan_vars:
+        v.set(c in (0, 4))
+    wf.fit_var.set(False)
+    wf.safe_draw()
+    app.notebook.select(wf)
+    path = str(tmp_path / 'wf.json')
+    app.save_draft(path)
+    wf.filter_var.set('(none)')
+    wf.fmin.set('')
+    wf.apply_filter()
+    for c, v in wf.chan_vars:
+        v.set(True)
+    app.load_draft(path)
+    assert wf.event == event and wf.filter_var.get() == 'PkHt_ch0'
+    assert [c for c, v in wf.chan_vars if v.get()] == [0, 4]
+    assert not wf.fit_var.get()
+    assert len(wf.pane.figure.axes) == 1  # only the scattering panel
+
+
+def test_load_draft_errors_are_clear(draft_app, tmp_path):
+    app = draft_app
+    tab = app.tabs['Scatter / histogram']
+    tab.select_dataset('p')
+    tab.safe_draw()
+    app.notebook.select(tab)
+    path = str(tmp_path / 'd.json')
+    app.save_draft(path)
+    draft = json.load(open(path))
+
+    # dataset not loaded
+    app.session.remove('p')
+    with pytest.raises(ValueError, match='Open these datasets first.*\np'):
+        app.load_draft(path)
+    app.session.add('p', model.process_waveforms(
+        pysp2.io.read_sp2(pysp2.testing.EXAMPLE_SP2B).isel(
+            event_index=slice(0, 20)),
+        pysp2.io.read_config(pysp2.testing.EXAMPLE_INI)))
+    # variable missing from the dataset
+    draft['settings']['x'] = 'NoSuchVariable'
+    json.dump(draft, open(path, 'w'))
+    with pytest.raises(ValueError, match="'NoSuchVariable' is not available"):
+        app.load_draft(path)
+    # unknown tab
+    draft['tab'] = 'Nonsense'
+    json.dump(draft, open(path, 'w'))
+    with pytest.raises(ValueError, match='does not exist'):
+        app.load_draft(path)
+
+
+def test_cannot_save_draft_of_variables_tab_or_empty_plot(draft_app,
+                                                          tmp_path):
+    app = draft_app
+    app.notebook.select(app.tabs['Variables'])
+    with pytest.raises(ValueError, match='no figure'):
+        app.save_draft(str(tmp_path / 'x.json'))
+    tab = app.tabs['Waveforms']
+    tab.pane.figure.clear()
+    app.notebook.select(tab)
+    with pytest.raises(ValueError, match='no plot'):
+        app.save_draft(str(tmp_path / 'x.json'))
+
+
+# -- datasets reopen automatically with a draft --------------------------------
+def test_session_tracks_sources(raw):
+    s = model.Session()
+    sub = raw.isel(event_index=slice(0, 3))
+    recipe = model.recipe_open('/some/x.sp2b')
+    name = s.add('x', sub, recipe)
+    assert s.source_of(name) == recipe and recipe['path'] == '/some/x.sp2b'
+    s.add('y', sub)  # no recipe: simply not recreatable
+    assert s.source_of('y') is None
+    s.remove(name)
+    assert name not in s.sources
+    s.add('z', sub, recipe)
+    s.remove_many(['z'])
+    assert s.sources == {}
+
+
+def test_recipes_nest_and_collect_files():
+    raw = model.recipe_open('/d/a.sp2b')
+    proc = model.recipe_process(raw, '/d/a.ini', '/d/my.cal')
+    hk = model.recipe_open('/d/a.hk')
+    psd = model.recipe_psd(proc, hk, '/d/a.ini', None, 60)
+    assert set(model.recipe_paths(psd)) == {
+        '/d/a.sp2b', '/d/a.ini', '/d/my.cal', '/d/a.hk'}
+    assert psd['particles']['input'] == raw and psd['calibration'] is None
+    assert model.recipe_key(proc) == model.recipe_key(dict(proc))
+    # a dataset that cannot be recreated makes its products unrecreatable
+    assert model.recipe_process(None, '/d/a.ini', None) is None
+    assert model.recipe_calibrate(None, None) is None
+    assert model.recipe_psd(None, hk, '/d/a.ini', None, 60) is None
+
+
+def test_rebuild_matches_the_original_processing(raw, config, hk, cal_file):
+    ini, sp2b = pysp2.testing.EXAMPLE_INI, pysp2.testing.EXAMPLE_SP2B
+    r_raw = model.recipe_open(sp2b)
+    r_proc = model.recipe_process(r_raw, ini, cal_file)
+    ds = model.rebuild(r_proc)
+    cal, _ = model.load_calibration(cal_file)
+    direct = model.process_waveforms(raw, config, cal)
+    np.testing.assert_allclose(ds['ScatDiaSO4'], direct['ScatDiaSO4'],
+                               equal_nan=True)
+    assert ds.attrs['calibration'] == 'test.cal'
+    plain = model.rebuild(model.recipe_process(r_raw, ini, None))
+    assert plain.attrs['calibration'] == 'DMTGlobals defaults'
+
+    r_hk = model.recipe_open(pysp2.testing.EXAMPLE_HK)
+    psd = model.rebuild(model.recipe_psd(r_proc, r_hk, ini, cal_file, 60))
+    assert model.classify(psd) == model.PSD
+    assert model.rebuild({'op': 'open', 'path': sp2b}).sizes[
+        'event_index'] == raw.sizes['event_index']
+
+
+def test_rebuild_reuses_existing_datasets_and_rejects_bad_input(config):
+    calls = []
+    real = model.process_waveforms
+
+    def counting(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+    r_raw = model.recipe_open(pysp2.testing.EXAMPLE_SP2B)
+    r_proc = model.recipe_process(r_raw, pysp2.testing.EXAMPLE_INI, None)
+    have = {}
+    model.process_waveforms = counting
+    try:
+        first = model.rebuild(r_proc, have=have)
+        again = model.rebuild(r_proc, have=have)  # served from `have`
+    finally:
+        model.process_waveforms = real
+    assert first is again and len(calls) == 1
+    with pytest.raises(ValueError, match='Unknown recipe'):
+        model.rebuild({'op': 'nonsense'})
+    with pytest.raises(FileNotFoundError, match='nowhere.sp2b'):
+        model.rebuild(model.recipe_open('/nowhere.sp2b'))
+    with pytest.raises(ValueError, match='probe configuration'):
+        model.rebuild({'op': 'process', 'input': r_raw, 'config': None,
+                       'calibration': None})
+
+
+def test_resolver_finds_files_moved_next_to_the_draft(tmp_path):
+    import shutil
+    folder = tmp_path / 'project'
+    folder.mkdir()
+    recipe = model.recipe_open('/old/place/data.hk')
+    resolve = model.make_resolver(str(folder))
+    assert resolve('/old/place/data.hk') is None
+    assert model.missing_files([recipe], resolve) == ['/old/place/data.hk']
+    shutil.copy(pysp2.testing.EXAMPLE_HK, folder / 'data.hk')
+    assert resolve('/old/place/data.hk') == str(folder / 'data.hk')
+    assert model.missing_files([recipe], resolve) == []
+    assert resolve(pysp2.testing.EXAMPLE_HK) == pysp2.testing.EXAMPLE_HK
+
+
+def _pump(app, condition, seconds=120):
+    import time
+    end = time.time() + seconds
+    while not condition() and time.time() < end:
+        app.update()
+        time.sleep(0.05)
+    app.update()
+    assert condition(), 'timed out'
+
+
+@pytest.fixture
+def real_app():
+    tk = pytest.importorskip('tkinter')
+    from pysp2.gui.app import App
+    try:
+        app = App()
+    except tk.TclError:
+        pytest.skip('no display available')
+    yield app
+    app.destroy()
+
+
+def test_draft_reopens_files_processing_and_distributions(real_app,
+                                                          tmp_path):
+    app = real_app
+    app.open_paths([pysp2.testing.EXAMPLE_SP2B, pysp2.testing.EXAMPLE_HK])
+    _pump(app, lambda: len(app.session.datasets) == 2 and not app.busy)
+    raw_name, hk_name = app.session.names()
+    assert app.session.config_path.endswith('.ini')  # found beside the .sp2b
+    app.dataset_list.selection_set(0)
+    app.cmd_process()
+    _pump(app, lambda: len(app.session.datasets) == 3 and not app.busy)
+    proc = raw_name + ' (processed)'
+    app._psd_dialog = lambda parts, hks: (proc, hk_name, 60)
+    app.cmd_psd()
+    _pump(app, lambda: len(app.session.datasets) == 4 and not app.busy)
+    psd = proc + ' (size distributions)'
+    assert app.session.source_of(psd)['op'] == 'psd'
+
+    ts = app.tabs['Time series']
+    ts.selected = [(hk_name, 'YAG Power'), (proc, 'PkHt_ch0')]
+    ts.layout.set('overlay')
+    ts.select_dataset(hk_name)
+    ts.safe_draw()
+    app.notebook.select(ts)
+    ts_draft = str(tmp_path / 'ts.json')
+    app.save_draft(ts_draft)
+    sources = drafts.load_draft(ts_draft)['sources']
+    assert set(sources) == {hk_name, proc}
+    assert sources[proc]['op'] == 'process'
+    assert sources[proc]['input']['op'] == 'open'
+
+    ptab = app.tabs['Size distributions']
+    ptab.select_dataset(psd)
+    ptab.logv.set(True)
+    ptab.time_index = 3
+    ptab.safe_draw()
+    app.notebook.select(ptab)
+    psd_draft = str(tmp_path / 'psd.json')
+    app.save_draft(psd_draft)
+
+    # close everything, then load the time-series draft: the .hk file and the
+    # processed waveforms are recreated from their files and steps
+    app.session.remove_many(list(app.session.datasets))
+    assert app.session.names() == []
+    loaded = []
+    app.load_draft(ts_draft, lambda: loaded.append(1))
+    _pump(app, lambda: loaded and not app.busy)
+    assert set(app.session.names()) == {hk_name, proc}
+    assert ts.selected == [(hk_name, 'YAG Power'), (proc, 'PkHt_ch0')]
+    assert len(ts.pane.figure.axes) == 1
+    assert len(ts.pane.figure.axes[0].lines) == 2
+    assert model.classify(app.session.get(proc)) == model.WAVEFORM
+    assert model.has_sizes(app.session.get(proc))
+
+    # the distributions draft reuses the datasets that are open now
+    calls = []
+    real = model.process_waveforms
+    model.process_waveforms = lambda *a, **k: calls.append(1) or real(*a, **k)
+    try:
+        loaded.clear()
+        app.load_draft(psd_draft, lambda: loaded.append(1))
+        _pump(app, lambda: loaded and not app.busy)
+    finally:
+        model.process_waveforms = real
+    assert calls == []  # the processed waveforms were not made again
+    assert psd in app.session.names()
+    assert ptab.logv.get() and ptab.time_index == 3
+    assert app.notebook.select() == str(ptab)
+
+
+def test_draft_with_missing_file_fails_before_changing_anything(real_app,
+                                                                tmp_path):
+    import shutil
+    app = real_app
+    copy = tmp_path / os.path.basename(pysp2.testing.EXAMPLE_HK)
+    shutil.copy(pysp2.testing.EXAMPLE_HK, copy)
+    app.open_paths([str(copy)])
+    _pump(app, lambda: len(app.session.datasets) == 1 and not app.busy)
+    name = app.session.names()[0]
+    tab = app.tabs['Time series']
+    tab.selected = [(name, 'YAG Power')]
+    tab.select_dataset(name)
+    tab.safe_draw()
+    app.notebook.select(tab)
+    draft = str(tmp_path / 'd.json')
+    app.save_draft(draft)
+    app.session.remove(name)
+    copy.unlink()
+    app.notebook.select(app.tabs['Scatter / histogram'])
+    with pytest.raises(ValueError, match='cannot be found') as exc:
+        app.load_draft(draft)
+    assert str(copy) in str(exc.value)
+    assert app.session.names() == []
+    assert app.notebook.select() == str(app.tabs['Scatter / histogram'])
+    # put the file next to the draft instead: it is found there
+    moved = tmp_path / 'elsewhere'
+    moved.mkdir()
+    import shutil as sh
+    sh.copy(pysp2.testing.EXAMPLE_HK, moved / copy.name)
+    sh.move(draft, moved / 'd.json')
+    loaded = []
+    app.load_draft(str(moved / 'd.json'), lambda: loaded.append(1))
+    _pump(app, lambda: loaded and not app.busy)
+    assert app.session.names() == [name]
+    assert tab.selected == [(name, 'YAG Power')]
+
+
+def test_old_drafts_without_sources_still_load_the_old_way(real_app,
+                                                           tmp_path):
+    app = real_app
+    app.session.add('hk', pysp2.io.read_hk_file(pysp2.testing.EXAMPLE_HK))
+    tab = app.tabs['Time series']
+    tab.selected = [('hk', 'YAG Power')]
+    tab.select_dataset('hk')
+    tab.safe_draw()
+    app.notebook.select(tab)
+    path = str(tmp_path / 'd.json')
+    app.save_draft(path)
+    draft = json.load(open(path))
+    assert draft['sources'] == {}  # opened without a recipe: none saved
+    del draft['sources']  # what an older draft looks like
+    json.dump(draft, open(path, 'w'))
+    app.load_draft(path)  # the dataset is open: fine
+    app.session.remove('hk')
+    with pytest.raises(ValueError, match='does not say how'):
+        app.load_draft(path)

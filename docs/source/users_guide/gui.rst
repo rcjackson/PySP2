@@ -124,6 +124,40 @@ toolbar's own zoom and pan tools still work and take over while they are
 selected. Changing a plot setting, such as the variable, redraws the plot at
 its full extent.
 
+Editing and saving figures
+--------------------------
+
+Under every plot, **Edit titles/labels...** (also **Figure > Edit titles and
+labels...**) opens a dialog for the figure title and for the title, X label and
+Y label of each plot, including the colour bar and any extra y-axes. Click
+Apply to see the result without closing the dialog. Your edits stay on the
+plot until it is redrawn, for example when you change a variable or a setting;
+**Reset to defaults** also redraws it.
+
+To write the figure to an image, use the Save button of the toolbar (or
+**Figure > Save image...**). It saves what you see, including edited text and
+zoom, as PNG, PDF, SVG and other formats.
+
+A **draft figure** keeps a plot you are working on so that you can come back
+to it. **Save draft...** (or **Figure > Save draft figure...**) writes a small
+JSON file with the tab and the plot settings (datasets, variables, layout, log
+axes, selected record or time, and so on), your edited titles and labels, and
+the zoom. **Load draft...** restores all of that.
+
+The draft also remembers how each dataset was made: the paths of the files it
+came from and any processing steps with the probe configuration and
+calibration that were used (for example raw file, then processed, then size
+distributions). When you load a draft, datasets that are not open are opened
+and processed again automatically, which can take a little while for raw files,
+and datasets that are already open are reused. The draft does not contain the
+data itself, so the files must still be there. If a file has moved, put it in
+the same folder as the draft file and it will be found. If something cannot be
+found you are told which files are missing, before anything is changed. A
+draft of a dataset that was not made by this program, or one saved by an
+earlier version, still loads if the dataset is open under the same name. Drafts
+are plain JSON, so they are safe to share and to open, and they can be kept
+alongside the saved image.
+
 Tabs
 ----
 
