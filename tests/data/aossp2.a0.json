@@ -1,0 +1,2597 @@
+{
+    "class": "aossp2",
+    "level": "a0",
+    "version_numbers": [
+        "1.0"
+    ],
+    "production_numbers": [],
+    "site_information": [],
+    "site_information_atts": [],
+    "site_information_var_atts": [],
+    "versions": {
+        "1.0": {
+            "class": "aossp2",
+            "level": "a0",
+            "version": "1.0",
+            "isProduction": false,
+            "dims": [
+                {
+                    "props": {},
+                    "length": 0,
+                    "name": "time"
+                },
+                {
+                    "props": {},
+                    "length": 100,
+                    "name": "column"
+                }
+            ],
+            "vars": [
+                {
+                    "props": {},
+                    "name": "base_time",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": null,
+                            "name": "string"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Base time in Epoch",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "seconds since 1970-1-1 0:00:00 0:00",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "time_offset",
+                            "name": "ancillary_variables"
+                        }
+                    ],
+                    "dims": [],
+                    "type": "int"
+                },
+                {
+                    "props": {},
+                    "name": "time_offset",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Time offset from base_time",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": null,
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "base_time",
+                            "name": "ancillary_variables"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "double"
+                },
+                {
+                    "props": {},
+                    "name": "time",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Time offset from midnight",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": null,
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "time_bounds",
+                            "name": "bounds"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "time",
+                            "name": "standard_name"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "double"
+                },
+                {
+                    "props": {},
+                    "name": "event_time",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Recorded Event Time",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "seconds since 1970-1-1 0:00:00 0:00",
+                            "name": "units"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "double"
+                },
+                {
+                    "props": {},
+                    "name": "flag",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Flag",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "short",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "short"
+                },
+                {
+                    "props": {},
+                    "name": "res1",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Reserved Wave 1",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "res5",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Reserved Wave 5",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "res6",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Reserved Wave 6",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "res7",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Reserved Wave 7",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "res8",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Reserved Wave 8",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "event_index",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Event Index",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "date_time_wave_utc",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Date Time Wave UTC",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "seconds since 1904-1-1 0:00:00 0:00",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "time_wave",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Time Wave",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "seconds since 1904-1-1 0:00:00 0:00",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "date_time_wave",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Date Time Wave",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "seconds since 1904-1-1 0:00:00 0:00",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "data_ch0",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Data Ch0",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "int",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time",
+                        "column"
+                    ],
+                    "type": "int"
+                },
+                {
+                    "props": {},
+                    "name": "data_ch1",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Data Ch1",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "int",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time",
+                        "column"
+                    ],
+                    "type": "int"
+                },
+                {
+                    "props": {},
+                    "name": "data_ch2",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Data Ch2",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "int",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time",
+                        "column"
+                    ],
+                    "type": "int"
+                },
+                {
+                    "props": {},
+                    "name": "data_ch3",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Data Ch3",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "int",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time",
+                        "column"
+                    ],
+                    "type": "int"
+                },
+                {
+                    "props": {},
+                    "name": "data_ch4",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Data Ch4",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "int",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time",
+                        "column"
+                    ],
+                    "type": "int"
+                },
+                {
+                    "props": {},
+                    "name": "data_ch5",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Data Ch5",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "int",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time",
+                        "column"
+                    ],
+                    "type": "int"
+                },
+                {
+                    "props": {},
+                    "name": "data_ch6",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Data Ch6",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "int",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time",
+                        "column"
+                    ],
+                    "type": "int"
+                },
+                {
+                    "props": {},
+                    "name": "data_ch7",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Data Ch7",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "int",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time",
+                        "column"
+                    ],
+                    "type": "int"
+                },
+                {
+                    "props": {},
+                    "name": "base_ch3",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Base for channel 3",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_ht_ch3",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Height for channel 3",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_split_pos_ch3",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak start position for channel 3",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "int",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "int"
+                },
+                {
+                    "props": {},
+                    "name": "pk_pos_ch3",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak split position for channel 3",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "base_ch7",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Base for channel 7",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_ht_ch7",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Height for channel 7",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_split_pos_ch7",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak start position for channel 7",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "int",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "int"
+                },
+                {
+                    "props": {},
+                    "name": "pk_pos_ch7",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak split position for channel 7",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "base_ch1",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Base for channel 1",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_ht_ch1",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Height for channel 1",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_half_rise_ch1",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Point where rise is at 1\/2 height for channel 1",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "peak_2_area_ch1",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak height to peak area ratio for channel 1",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_half_decay_ch1",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Point where decay is at 1\/2 height for channel 1",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_pos_ch1",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak position for channel 1",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_start_ch1",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak start for channel 1",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_end_ch1",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak end for channel 1",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "base_ch2",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Base for channel 2",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_ht_ch2",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Height for channel 2",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_half_rise_ch2",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Point where rise is at 1\/2 height for channel 2",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "peak_2_area_ch2",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak height to peak area ratio for channel 2",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_half_decay_ch2",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Point where decay is at 1\/2 height for channel 2",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_pos_ch2",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak position for channel 2",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_start_ch2",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak start for channel 2",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_end_ch2",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak end for channel 2",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "base_ch5",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Base for channel 5",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_ht_ch5",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Height for channel 5",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_half_rise_ch5",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Point where rise is at 1\/2 height for channel 5",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "peak_2_area_ch5",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak height to peak area ratio for channel 5",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_half_decay_ch5",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Point where decay is at 1\/2 height for channel 5",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_pos_ch5",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak position for channel 5",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_start_ch5",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak start for channel 5",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_end_ch5",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak end for channel 5",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "base_ch6",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Base for channel 6",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_ht_ch6",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Height for channel 6",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_half_rise_ch6",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Point where rise is at 1\/2 height for channel 6",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "peak_2_area_ch6",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak height to peak area ratio for channel 6",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_half_decay_ch6",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Point where decay is at 1\/2 height for channel 6",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_pos_ch6",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak position for channel 6",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_start_ch6",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak start for channel 6",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_end_ch6",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak end for channel 6",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "ft_amp_ch0",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Fit Amplitude for channel 0",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "ft_pos_ch0",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Fit Position for channel 0",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "base_ch0",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Base for channel 0",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_ht_ch0",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Height for channel 0",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_fwhm_ch0",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Width for channel 0",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_pos_ch0",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak position for channel 0",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_start_ch0",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak start for channel 0",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "gauss_chi_sq_ch0",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Chisquare value for channel 0",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "ft_amp_ch4",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Amplitude for channel 4",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "base_ch4",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Base for channel 4",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_ht_ch4",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Height for channel 4",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_fwhm_ch4",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Width for channel 4",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_pos_ch4",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak position for channel 4",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "ft_pos_ch4",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Fit position for channel 4",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "pk_start_ch4",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Peak start for channel 4",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "gauss_chi_sq_ch4",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Chisquare value for channel 4",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "incan_pk_offset_ch1_ch2",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Incandescence Peak Offset Ch1 Ch2",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "incan_pk_offset_ch5_ch6",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Incandescence Peak Offset Ch5 Ch6",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "incan_ratio_ch1_ch2",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Ratio of ch1 power to ch2 power",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "incan_ratio_ch5_ch6",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Ratio of ch5 power to ch6 power",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "scat_reject_key",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Scattering reject flag",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "int",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "int"
+                },
+                {
+                    "props": {},
+                    "name": "incan_reject_key",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Incandescence reject flag",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "1",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "int",
+                            "value": "-9999",
+                            "name": "missing_value"
+                        }
+                    ],
+                    "dims": [
+                        "time"
+                    ],
+                    "type": "int"
+                },
+                {
+                    "props": {},
+                    "name": "lat",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "North latitude",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "degree_N",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-90",
+                            "name": "valid_min"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "90",
+                            "name": "valid_max"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "latitude",
+                            "name": "standard_name"
+                        }
+                    ],
+                    "dims": [],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "lon",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "East longitude",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "degree_E",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "-180",
+                            "name": "valid_min"
+                        },
+                        {
+                            "props": {},
+                            "type": "float",
+                            "value": "180",
+                            "name": "valid_max"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "longitude",
+                            "name": "standard_name"
+                        }
+                    ],
+                    "dims": [],
+                    "type": "float"
+                },
+                {
+                    "props": {},
+                    "name": "alt",
+                    "atts": [
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "Altitude above mean sea level",
+                            "name": "long_name"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "m",
+                            "name": "units"
+                        },
+                        {
+                            "props": {},
+                            "type": "char",
+                            "value": "altitude",
+                            "name": "standard_name"
+                        }
+                    ],
+                    "dims": [],
+                    "type": "float"
+                }
+            ],
+            "atts": [
+                {
+                    "props": {},
+                    "type": "char",
+                    "value": null,
+                    "name": "command_line"
+                },
+                {
+                    "props": {},
+                    "type": "char",
+                    "value": "ARM-1.3",
+                    "name": "Conventions"
+                },
+                {
+                    "props": {},
+                    "type": "char",
+                    "value": null,
+                    "name": "process_version"
+                },
+                {
+                    "props": {},
+                    "type": "char",
+                    "value": null,
+                    "name": "dod_version"
+                },
+                {
+                    "props": {},
+                    "type": "char",
+                    "value": null,
+                    "name": "input_source"
+                },
+                {
+                    "props": {},
+                    "type": "char",
+                    "value": null,
+                    "name": "site_id"
+                },
+                {
+                    "props": {},
+                    "type": "char",
+                    "value": null,
+                    "name": "platform_id"
+                },
+                {
+                    "props": {},
+                    "type": "char",
+                    "value": null,
+                    "name": "facility_id"
+                },
+                {
+                    "props": {},
+                    "type": "char",
+                    "value": null,
+                    "name": "data_level"
+                },
+                {
+                    "props": {},
+                    "type": "char",
+                    "value": null,
+                    "name": "location_description"
+                },
+                {
+                    "props": {},
+                    "type": "char",
+                    "value": null,
+                    "name": "datastream"
+                },
+                {
+                    "props": {},
+                    "type": "int",
+                    "value": null,
+                    "name": "one_of_every"
+                },
+                {
+                    "props": {},
+                    "type": "int",
+                    "value": null,
+                    "name": "pre_trig_points"
+                },
+                {
+                    "props": {},
+                    "type": "char",
+                    "value": "10.5439\/1814512",
+                    "name": "doi"
+                },
+                {
+                    "props": {},
+                    "type": "char",
+                    "value": null,
+                    "name": "history"
+                }
+            ],
+            "variableHistory": {},
+            "mmtStatus": {
+                "state": "APPROVED",
+                "url": "https:\/\/adc.arm.gov\/MetadataService\/#\/edit\/34254"
+            },
+            "props": "{\"ui_state\":{\"ignored_rules\":{\"_NA_:_NA_:dims.column:validateCoordinateDimension\":{\"ignored\":\"true\",\"user\":\"ermold\"},\"_NA_:_NA_:vars._self.time_bounds:verifyRequiredVariablesExist_time_bounds\":{\"ignored\":\"true\",\"user\":\"ermold\"},\"_NA_:_NA_:vars.event_time.atts.missing_value:verifyRequiredVariableAttributesExist_missing_value\":{\"ignored\":\"true\",\"user\":\"ermold\"},\"_NA_:_NA_:vars._self:verifyPrimaryVariablesExist\":{\"ignored\":\"true\",\"user\":\"ermold\"},\"_NA_:_NA_:atts._self.serial_number:verifyRequiredGlobalAttributesExist_serial_number\":{\"ignored\":\"true\",\"user\":\"ermold\"}}}}"
+        }
+    }
+}

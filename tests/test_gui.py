@@ -1,0 +1,857 @@
+import os
+
+import matplotlib
+import numpy as np
+import pytest
+import xarray as xr
+from matplotlib.figure import Figure
+
+import pysp2
+from pysp2.gui import model, plots
+
+matplotlib.use("Agg")
+
+
+@pytest.fixture(scope="module")
+def raw():
+    return pysp2.io.read_sp2(pysp2.testing.EXAMPLE_SP2B)
+
+
+@pytest.fixture(scope="module")
+def config():
+    return pysp2.io.read_config(pysp2.testing.EXAMPLE_INI)
+
+
+@pytest.fixture(scope="module")
+def processed(raw, config):
+    return model.process_waveforms(raw.isel(event_index=slice(0, 300)), config)
+
+
+@pytest.fixture(scope="module")
+def hk():
+    return pysp2.io.read_hk_file(pysp2.testing.EXAMPLE_HK)
+
+
+def test_classify(raw, hk):
+    assert model.classify(raw) == model.WAVEFORM
+    assert model.classify(hk) == model.TIMESERIES
+    psd = xr.Dataset({'x': (('time', 'num_bins'), np.zeros((2, 3)))})
+    assert model.classify(psd) == model.PSD
+
+
+def test_load_file_and_session(tmp_path):
+    kind, ds = model.load_file(pysp2.testing.EXAMPLE_SP2B)
+    assert kind == 'dataset' and model.classify(ds) == model.WAVEFORM
+    kind, cfg = model.load_file(pysp2.testing.EXAMPLE_INI)
+    assert kind == 'config'
+    with pytest.raises(ValueError):
+        model.load_file(str(tmp_path / 'x.txt'))
+    nc = tmp_path / 'x.nc'
+    ds[['Flag', 'time']].to_netcdf(nc)
+    assert 'Flag' in model.load_file(str(nc))[1]
+
+    s = model.Session()
+    calls = []
+    s.subscribe(lambda: calls.append(1))
+    assert s.add('a', ds) == 'a'
+    assert s.add('a', ds) == 'a (2)'
+    assert s.names([model.WAVEFORM]) == ['a', 'a (2)']
+    s.remove('a')
+    assert s.names() == ['a (2)'] and len(calls) == 3
+
+
+def test_session_remove_many_notifies_once(raw):
+    s = model.Session()
+    calls = []
+    for n in 'abc':
+        s.add(n, raw.isel(event_index=slice(0, 3)))
+    s.subscribe(lambda: calls.append(1))
+    s.remove_many(['a', 'c', 'missing'])
+    assert s.names() == ['b'] and len(calls) == 1
+
+
+def test_close_multiple_datasets_in_app(raw):
+    tk = pytest.importorskip('tkinter')
+    from pysp2.gui.app import App
+    try:
+        app = App()
+    except tk.TclError:
+        pytest.skip('no display available')
+    try:
+        for n in 'abcd':
+            app.session.add(n, raw.isel(event_index=slice(0, 3)))
+        app.cmd_close()  # nothing selected: nothing closed
+        assert len(app.session.datasets) == 4
+        app.dataset_list.selection_set(0)
+        app.dataset_list.selection_set(2, 3)
+        assert app.selected_names() == ['a', 'c', 'd']
+        app.cmd_close()
+        assert app.session.names() == ['b']
+        app.update()
+        app.destroy()
+    except Exception:
+        app.destroy()
+        raise
+
+
+def test_sibling_ini():
+    assert model.find_sibling_ini(pysp2.testing.EXAMPLE_SP2B).endswith('.ini')
+
+
+def test_record_filter_and_event_table(processed):
+    all_idx = model.record_filter(processed)
+    assert len(all_idx) == 300
+    sub = model.record_filter(processed, 'PkHt_ch0', 500, None)
+    assert 0 < len(sub) < 300
+    assert (processed['PkHt_ch0'].values[sub] >= 500).all()
+    with pytest.raises(ValueError):
+        model.record_filter(processed, 'time')
+    names = dict(model.event_table(processed, 0))
+    assert 'PkHt_ch0' in names and 'time' in names
+    assert 'PkHt_ch0' in model.variable_summary(processed, 'PkHt_ch0')
+
+
+def test_scalar_and_time_axis(hk, raw):
+    assert 'Sample Flow LFE' in model.scalar_vars(hk)
+    label, t = model.time_axis(hk)
+    assert label == 'time' and t.dtype.kind == 'M'
+    assert 'Data_ch0' not in model.scalar_vars(raw)
+
+
+def test_plot_waveforms(raw, processed):
+    fig = Figure()
+    axes = plots.plot_waveforms(fig, raw, 5, [0, 1, 3])
+    assert len(axes) == 3
+    axes = plots.plot_waveforms(fig, processed, 5, list(range(8)))
+    assert len(axes) == 3
+    assert plots.plot_waveforms(fig, raw, 5, []) == []
+
+
+def test_plot_scatter_modes(processed):
+    fig = Figure()
+    ax, idx, xs, ys = plots.plot_scatter(
+        fig, processed, 'PkHt_ch0', 'PkHt_ch1', color='PkHt_ch2')
+    assert len(idx) == len(xs) == len(ys) > 0
+    plots.plot_scatter(fig, processed, 'PkHt_ch0', 'PkHt_ch1',
+                       mode='hist2d', logx=True, logy=True)
+    plots.plot_scatter(fig, processed, 'PkHt_ch0', None, mode='hist')
+    plots.plot_scatter(fig, processed, 'time', 'PkHt_ch0')
+    with pytest.raises(ValueError):
+        plots.plot_scatter(fig, processed, 'time', None, mode='hist')
+
+
+def test_plot_scatter_subsamples(processed):
+    ax, idx, _, _ = plots.plot_scatter(fig=Figure(), ds=processed,
+                                       xname='PkHt_ch0', yname='PkHt_ch1',
+                                       max_points=10)
+    assert len(idx) == 10
+
+
+def test_plot_timeseries(hk):
+    fig = Figure()
+    axes = plots.plot_timeseries(fig, hk, ['Sample Flow LFE', 'YAG Power'])
+    assert len(axes) == 2
+    axes = plots.plot_timeseries(fig, hk, ['YAG Power', 'Sample Flow LFE'],
+                                 stacked=False, markers=True)
+    assert len(axes) == 1
+    assert plots.plot_timeseries(fig, hk, []) == []
+
+
+def test_plot_psd(processed, hk, config):
+    psd = model.process_size_distributions(processed, hk, config, 60)
+    assert model.classify(psd) == model.PSD
+    var = model.grid_vars(psd)[0]
+    top, bot = plots.plot_psd(Figure(), psd, var, time_index=3)
+    assert top is not bot
+    plots.plot_psd(Figure(), psd, var, None, logc=False, logy=True)
+
+
+CAL = "CalName\tCalValue\nc1Scat1\t90.0\nc1Mass1\t0.0002\nc0Mass3\t1.5\n"
+
+
+@pytest.fixture
+def cal_file(tmp_path):
+    f = tmp_path / 'test.cal'
+    f.write_text(CAL)
+    return str(f)
+
+
+def test_load_calibration(cal_file, tmp_path):
+    cal, overrides = model.load_calibration(cal_file)
+    assert cal.c1Scat1 == 90.0 and cal.c1Mass1 == 0.0002
+    assert cal.c1Scat2 == 752.53  # untouched defaults remain
+    assert overrides == {'c1Scat1': 90.0, 'c1Mass1': 0.0002, 'c0Mass3': 1.5}
+    rows = {r[0]: r for r in model.calibration_table(cal)}
+    assert set(rows) == {'c1Scat1', 'c1Mass1', 'c0Mass3'}
+    assert rows['c1Scat1'][1] == 78.141
+
+    bad = tmp_path / 'bad.cal'
+    bad.write_text('a\tb\n1\t2\n')
+    with pytest.raises(ValueError, match='CalName'):
+        model.load_calibration(str(bad))
+    bad.write_text('CalName\tCalValue\nc1Scat1\toops\n')
+    with pytest.raises(ValueError, match='c1Scat1'):
+        model.load_calibration(str(bad))
+
+
+def test_processing_puts_results_on_event_index(processed):
+    assert set(processed.dims) == {'event_index', 'columns'}
+    for name in ('ScatDiaSO4', 'sootMass', 'sootDiam', 'ScatMassSO4'):
+        assert processed[name].dims == ('event_index',)
+        assert name in model.scalar_vars(processed)
+    assert model.has_sizes(processed)
+
+
+def test_calibration_changes_results(raw, config, processed, cal_file):
+    cal, _ = model.load_calibration(cal_file)
+    sub = raw.isel(event_index=slice(0, 300))
+    custom = model.process_waveforms(sub, config, cal)
+    assert not np.allclose(custom['ScatDiaSO4'], processed['ScatDiaSO4'],
+                           equal_nan=True)
+    # the same particles are accepted, only the sizes scale
+    assert np.array_equal(np.isnan(custom['ScatDiaSO4']),
+                          np.isnan(processed['ScatDiaSO4']))
+    assert 'ScatDiaSO4' not in sub  # input untouched
+
+
+def test_dat_roundtrip_matches_direct(raw, config, hk, cal_file, tmp_path):
+    cal, _ = model.load_calibration(cal_file)
+    sub = raw.isel(event_index=slice(0, 1500))
+    dat = str(tmp_path / 'p.dat')
+    direct = model.process_waveforms(sub, config, cal, dat_path=dat)
+
+    inter = model.load_dat(dat, 'particle')
+    assert model.classify(inter) == model.TABLE
+    assert model.is_intermediate(inter) and not model.has_sizes(inter)
+    calibrated = model.calibrate_particles(inter, cal)
+    assert model.has_sizes(calibrated)
+    np.testing.assert_allclose(calibrated['ScatDiaSO4'],
+                               direct['ScatDiaSO4'], rtol=1e-5)
+
+    # PSD from the intermediate file is calibrated automatically
+    psd_dat = model.process_size_distributions(inter, hk, config, 60, cal)
+    psd_dir = model.process_size_distributions(direct, hk, config, 60, cal)
+    np.testing.assert_allclose(psd_dat['NumConcIncan'],
+                               psd_dir['NumConcIncan'], rtol=1e-4)
+    # ... and the calibration actually matters
+    psd_def = model.process_size_distributions(inter, hk, config, 60)
+    assert not np.allclose(psd_def['ScatMassEnsemble'],
+                           psd_dat['ScatMassEnsemble'])
+    assert model.classify(psd_dat) == model.PSD
+
+
+def test_load_dat_multiple_files(raw, config, tmp_path):
+    sub = raw.isel(event_index=slice(0, 200))
+    a, b = str(tmp_path / 'a.dat'), str(tmp_path / 'b.dat')
+    model.process_waveforms(sub, config, dat_path=a)
+    model.process_waveforms(sub, config, dat_path=b)
+    both = model.load_dat([a, b], 'particle')
+    assert both.sizes['index'] == 400
+
+
+def test_save_dat_requires_processed(raw, tmp_path):
+    with pytest.raises(ValueError):
+        model.save_dat(raw, str(tmp_path / 'x.dat'))
+
+
+def test_run_batch(raw, config, tmp_path, cal_file):
+    import shutil
+    src = tmp_path / 'in'
+    src.mkdir()
+    f1 = str(src / '20191216x001.sp2b')  # native instrument naming
+    shutil.copy(pysp2.testing.EXAMPLE_SP2B, f1)
+    out = tmp_path / 'out'
+    out.mkdir()
+    cal, _ = model.load_calibration(cal_file)
+    messages = []
+    ds = model.run_batch([f1], config, cal, str(out), lambda text, *a: messages.append(text))
+    assert (out / '20191216x001.dat').exists() and messages
+    assert 'columns' not in ds.dims and model.has_sizes(ds)
+    assert model.classify(ds) == model.TABLE
+    assert ds.sizes['event_index'] == raw.sizes['event_index']
+    f2 = str(src / '20191216x002.sp2b')
+    shutil.copy(f1, f2)
+    two = model.run_batch([f1, f2], config, cal)
+    assert two.sizes['event_index'] == 2 * raw.sizes['event_index']
+
+
+def test_bad_sp2b_name_gives_clear_error(tmp_path):
+    import shutil
+    f = tmp_path / 'a.sp2b'
+    shutil.copy(pysp2.testing.EXAMPLE_SP2B, f)
+    with pytest.raises(ValueError, match='file name'):
+        model.load_file(str(f))
+
+
+def test_app_calibration_flow(tmp_path, cal_file):
+    tk = pytest.importorskip('tkinter')
+    from pysp2.gui.app import App
+    try:
+        app = App()
+    except tk.TclError:
+        pytest.skip('no display available')
+    try:
+        cfg = pysp2.io.read_config(pysp2.testing.EXAMPLE_INI)
+        app.session.set_config(cfg)
+        cal, _ = model.load_calibration(cal_file)
+        app.session.set_calibration(cal, cal_file)
+        assert 'test.cal' in app.cal_label['text']
+        app.session.set_calibration(None)
+        assert 'defaults' in app.cal_label['text']
+        app.session.set_calibration(cal, cal_file)
+
+        raw = pysp2.io.read_sp2(pysp2.testing.EXAMPLE_SP2B)
+        app.session.add('raw', raw.isel(event_index=slice(0, 150)))
+        app.dataset_list.selection_set(0)
+        app.cmd_process()
+        for _ in range(600):
+            app.update()
+            if len(app.session.datasets) == 2 and not app.busy:
+                break
+            import time
+            time.sleep(0.05)
+        proc = app.session.get('raw (processed)')
+        assert proc.attrs['calibration'] == 'test.cal'
+        assert 'ScatDiaSO4' in app.tabs['Scatter / histogram'].x_combo[
+            'values']
+        app.cmd_view_cal()
+        app.update()
+        for w in app.winfo_children():
+            if isinstance(w, tk.Toplevel):
+                w.destroy()
+        app.destroy()
+    except Exception:
+        app.destroy()
+        raise
+
+
+def test_app_smoke():
+    tk = pytest.importorskip('tkinter')
+    from pysp2.gui.app import App
+    try:
+        app = App()
+    except tk.TclError:
+        pytest.skip('no display available')
+    try:
+        _, ds = model.load_file(pysp2.testing.EXAMPLE_SP2B)
+        name = app.session.add('raw', ds.isel(event_index=slice(0, 50)))
+        app.show_dataset(name)
+        wf = app.tabs['Waveforms']
+        wf.step(3)
+        assert wf.event == 3
+        app.open_waveform(name, 10)
+        assert wf.event == 10
+        app.update()
+        app.destroy()
+    except Exception:
+        app.destroy()
+        raise
+
+
+def test_convert_to_dat(config, tmp_path):
+    import shutil
+    src = tmp_path / 'in'
+    src.mkdir()
+    names = ['20191216x001.sp2b', '20191216x002.sp2b']
+    paths = []
+    for n in names:
+        shutil.copy(pysp2.testing.EXAMPLE_SP2B, src / n)
+        paths.append(str(src / n))
+    out = tmp_path / 'out'
+    out.mkdir()
+    messages = []
+    written = model.convert_to_dat(paths, config, str(out), lambda text, *a: messages.append(text))
+    assert [os.path.basename(w) for w in written] == [
+        '20191216x001.dat', '20191216x002.dat'] and len(messages) >= 2
+    ds = model.load_dat(written, 'particle')
+    assert ds.sizes['index'] == 2 * 5877 and model.is_intermediate(ds)
+    assert not model.has_sizes(ds)  # sizes come later, with a calibration
+    assert not (src / '20191216x001.dat').exists()
+
+
+# -- ARM aossp2.a0 ----------------------------------------------------------
+DOD = os.path.join(os.path.dirname(__file__), 'data', 'aossp2.a0.json')
+META = {'site_id': 'mos', 'facility_id': 'M1', 'lat': 71.3, 'lon': -156.6,
+        'alt': 10, 'location_description': 'test'}
+
+
+@pytest.fixture(scope="module")
+def fitted(raw, config):
+    return model.fit_waveforms(raw.isel(event_index=slice(0, 500)), config)
+
+
+def test_dod_name_mapping():
+    assert model.dod_name('PkHt_ch3') == 'pk_ht_ch3'
+    assert model.dod_name('IncanRatioch1ch2') == 'incan_ratio_ch1_ch2'
+    assert model.dod_name('IncanPkOffsetch5ch6') == 'incan_pk_offset_ch5_ch6'
+    assert model.dod_name('Peak2area_ch1') == 'peak_2_area_ch1'
+    assert model.dod_name('GaussChiSq_ch4') == 'gauss_chi_sq_ch4'
+    assert model.dod_name('PkFWHM_ch0') == 'pk_fwhm_ch0'
+    assert model.dod_name('DateTimeWaveUTC') == 'date_time_wave_utc'
+    assert model.dod_name('Res5') == 'res5'
+    assert model.dod_name('Data_ch7') == 'data_ch7'
+
+
+def test_every_dod_variable_has_a_source(fitted):
+    out, unfilled = model.build_a0(fitted, None, META, DOD)
+    assert unfilled == []  # processed waveforms provide everything
+
+
+def test_a0_from_waveforms_conforms(fitted, config, tmp_path):
+    out, _ = model.build_a0(fitted, config, META, DOD, source='x.sp2b')
+    assert out.attrs['datastream'] == 'mosaossp2M1.a0'
+    assert out.attrs['pre_trig_points'] == 25 and out.attrs['data_level'] == 'a0'
+    path = model.write_a0(out, str(tmp_path / model.a0_filename(out)))
+    assert os.path.basename(path) == 'mosaossp2M1.a0.20191216.124250.nc'
+    assert model.validate_a0(path, DOD) == []
+    with xr.open_dataset(path, decode_times=False,
+                         mask_and_scale=False) as r:  # stored dtypes
+        assert r.sizes['time'] == 500 and r.sizes['column'] == 100
+        # float32 as the DOD declares; NaN is stored as the fill value
+        np.testing.assert_allclose(
+            r['pk_ht_ch0'], np.nan_to_num(fitted['PkHt_ch0'], nan=-9999),
+            rtol=1e-6)
+        assert (r['pk_ht_ch0'] == -9999).sum() == np.isnan(
+            fitted['PkHt_ch0']).sum()
+        np.testing.assert_array_equal(r['data_ch2'], fitted['Data_ch2'])
+        assert r['data_ch0'].dtype == np.int32
+        assert r['flag'].dtype == np.int16
+        assert r['time'].attrs['units'] == 'seconds since 2019-12-16 ' \
+                                           '00:00:00 0:00'
+        t0 = fitted['time'].values[0]
+        epoch = (t0 - np.datetime64('1970-01-01')) / np.timedelta64(1, 's')
+        assert abs(float(r['event_time'][0]) - epoch) < 1e-3
+        assert float(r['time_offset'][0]) == pytest.approx(epoch - int(
+            r['base_time']), abs=1e-3)
+        assert float(r['lat']) == pytest.approx(71.3, abs=1e-4)
+
+
+def test_a0_from_dat_leaves_waveforms_unfilled(fitted, config, tmp_path):
+    dat = str(tmp_path / 'p.dat')
+    model.save_dat(fitted, dat)
+    inter = model.load_dat(dat, 'particle')
+    out, unfilled = model.build_a0(inter, config, META, DOD)
+    assert set(unfilled) == {'res1', 'res5', 'res6', 'res7', 'res8'} | {
+        'data_ch%d' % i for i in range(8)}
+    assert (out['data_ch0'] == -9999).all()
+    path = model.write_a0(out, str(tmp_path / 'a.nc'))
+    assert model.validate_a0(path, DOD) == []
+    with xr.open_dataset(path, decode_times=False) as r:
+        np.testing.assert_allclose(r['pk_ht_ch1'], fitted['PkHt_ch1'],
+                                   rtol=1e-5, equal_nan=True)
+        # times survive the .dat round trip to well under a millisecond
+        assert np.abs(r['event_time'].values - (
+            fitted['time'].values - np.datetime64('1970-01-01')
+        ) / np.timedelta64(1, 's')).max() < 1e-2
+
+
+def test_validate_a0_detects_problems(fitted, tmp_path):
+    out, _ = model.build_a0(fitted, None, META, DOD)
+    path = model.write_a0(out.drop_vars('pk_ht_ch0'), str(tmp_path / 'b.nc'))
+    problems = model.validate_a0(path, DOD)
+    assert problems == ['missing variable pk_ht_ch0']
+    bad = out.copy()
+    bad.attrs.pop('site_id')
+    path = model.write_a0(bad, str(tmp_path / 'c.nc'))
+    assert any('site_id' in p for p in model.validate_a0(path, DOD))
+
+
+def test_a0_needs_site_and_facility(fitted):
+    with pytest.raises(ValueError, match='site and facility'):
+        model.build_a0(fitted, None, {}, DOD)
+
+
+def test_parse_arm_name():
+    assert model.parse_arm_name('/x/dstaossp2M1.00.20260912.002553.raw.'
+                                '20260912x001.sp2b') == ('dst', 'M1')
+    assert model.parse_arm_name('20191216x193.sp2b') == (None, None)
+
+
+def test_convert_files_both_formats(config, tmp_path):
+    import shutil
+    src = tmp_path / 'in'
+    src.mkdir()
+    f = src / os.path.basename(pysp2.testing.EXAMPLE_SP2B)
+    shutil.copy(pysp2.testing.EXAMPLE_SP2B, f)
+    out = tmp_path / 'out'
+    out.mkdir()
+    # site/facility come from the ARM-style file name
+    written = model.convert_files([str(f)], config, str(out), True,
+                                  {'lat': 1, 'lon': 2, 'alt': 3}, DOD)
+    names = sorted(os.path.basename(w) for w in written)
+    assert names == ['mosaossp2M1.00.20191216.130601.raw.20191216x193.dat',
+                     'mosaossp2M1.a0.20191216.124250.nc']
+    assert model.validate_a0(written[1], DOD) == []
+    only_nc = model.convert_files([str(f)], config, str(out), False,
+                                  META, DOD)
+    assert len(only_nc) == 1 and only_nc[0].endswith('.nc')
+
+
+def test_convert_dat_to_a0(fitted, config, tmp_path):
+    dat = str(tmp_path / 'mosaossp2M1.00.20191216.130601.raw.x193.dat')
+    model.save_dat(fitted, dat)
+    out = tmp_path / 'o'
+    out.mkdir()
+    written, unfilled = model.convert_dat_to_a0([dat], str(out), {}, config,
+                                                DOD)
+    assert os.path.basename(written[0]).startswith('mosaossp2M1.a0.')
+    assert 'data_ch0' in unfilled
+    assert model.validate_a0(written[0], DOD) == []
+
+
+def test_progress_reports_steps_and_counts(config, tmp_path):
+    import shutil
+    paths = []
+    for n in ('20191216x001.sp2b', '20191216x002.sp2b'):
+        shutil.copy(pysp2.testing.EXAMPLE_SP2B, tmp_path / n)
+        paths.append(str(tmp_path / n))
+    out = tmp_path / 'o'
+    out.mkdir()
+    log = []
+    model.convert_files(paths, config, str(out), True, dict(META), DOD,
+                        lambda *a: log.append(a))
+    texts = [t for t, _, _ in log]
+    # every step of the first file is announced with its name and position
+    first = [t for t in texts if t.startswith('20191216x001.sp2b (1 of 2): ')]
+    assert [t.split(': ', 1)[1].split(' ')[0] for t in first] == [
+        'reading', 'fitting', 'writing', 'building']
+    assert any('5,877 particles' in t for t in texts)
+    dones = [d for _, d, tot in log if tot]
+    assert dones == sorted(dones) and dones[0] == 0 and dones[-1] == 2
+    assert {tot for _, _, tot in log} == {2}
+
+
+def test_load_dat_reports_each_file(fitted, tmp_path):
+    a, b = str(tmp_path / 'a.dat'), str(tmp_path / 'b.dat')
+    model.save_dat(fitted, a)
+    model.save_dat(fitted, b)
+    log = []
+    model.load_dat([a, b], 'particle', lambda *x: log.append(x))
+    assert [x[0] for x in log][:2] == ['Reading a.dat (1 of 2)...',
+                                       'a.dat: 500 particles']
+    assert log[-1][0].startswith('Joining 2 files')
+    assert log[-1][1:] == (2, 2)
+
+
+def test_app_shows_progress_with_elapsed_and_eta():
+    tk = pytest.importorskip('tkinter')
+    import threading
+    import time
+    from pysp2.gui.app import App
+    try:
+        app = App()
+    except tk.TclError:
+        pytest.skip('no display available')
+    try:
+        assert app._clock(5) == '0:05' and app._clock(3725) == '1:02:05'
+        gate = threading.Event()
+
+        def work():
+            app.report('Converting x.sp2b (2 of 4): fitting...', 1, 4)
+            gate.wait(10)
+            return 'ok'
+        result = []
+        app.run_task('Starting...', work, result.append)
+        text = ''
+        for _ in range(100):
+            app.update()
+            text = app.status_label['text']
+            if '1 of 4 finished' in text:
+                break
+            time.sleep(0.05)
+        assert 'fitting' in text and '25%' in text and 'elapsed' in text
+        assert 'left' in text  # estimate once a file has finished
+        assert str(app.progress.cget('mode')) == 'determinate'
+        gate.set()
+        for _ in range(100):
+            app.update()
+            if result:
+                break
+            time.sleep(0.05)
+        assert result == ['ok'] and not app.busy
+        assert app.status_label['text'].startswith('Done in ')
+        app.destroy()
+    except Exception:
+        app.destroy()
+        raise
+
+
+def _luminance(hex_color):
+    r, g, b = (int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5))
+
+    def lin(c):
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def _contrast(a, b):
+    la, lb = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def test_status_text_colors_are_readable_in_both_modes():
+    pytest.importorskip('tkinter')
+    from pysp2.gui.app import text_colors
+    backgrounds = {True: ('#323232', '#1e1e1e'), False: ('#ececec', '#ffffff')}
+    for dark, bgs in backgrounds.items():
+        colors = text_colors(dark)
+        for bg in bgs:
+            for name, fg in colors.items():
+                assert _contrast(fg, bg) >= 4.5, (dark, name, fg, bg)
+
+
+def test_status_bar_uses_theme_colors():
+    tk = pytest.importorskip('tkinter')
+    from tkinter import ttk
+    from pysp2.gui.app import App
+    try:
+        app = App()
+    except tk.TclError:
+        pytest.skip('no display available')
+    try:
+        # a themed label: no hard-coded text colour to clash with the theme
+        assert isinstance(app.status_label, ttk.Label)
+        app.status('working')
+        assert str(app.status_label.cget('style')) == 'TLabel'
+        app.status('failed', error=True)
+        assert str(app.status_label.cget('style')) == 'StatusError.TLabel'
+        app.status('ok')
+        assert str(app.status_label.cget('style')) == 'TLabel'
+        assert ttk.Style(app).lookup('StatusError.TLabel', 'foreground') == \
+            __import__('pysp2.gui.app', fromlist=['x']).text_colors(
+                app.dark)['error']
+        app.update()
+        app.destroy()
+    except Exception:
+        app.destroy()
+        raise
+
+
+# -- time series overlays and log size distributions ---------------------------
+def _series(hk, processed):
+    return [(hk, 'Sample Flow LFE', 'flow'), (hk, 'YAG Power', 'power'),
+            (processed, 'PkHt_ch0', 'PkHt_ch0 [particles]')]
+
+
+def test_plot_series_layouts(hk, processed):
+    series = _series(hk, processed)
+    fig = Figure()
+    axes = plots.plot_series(fig, series, plots.LAYOUT_PANELS)
+    assert len(axes) == 3
+    axes = plots.plot_series(fig, series, plots.LAYOUT_OVERLAY)
+    assert len(axes) == 1 and len(axes[0].lines) == 3
+    assert [t.get_text() for t in axes[0].get_legend().get_texts()] == [
+        'flow', 'power', 'PkHt_ch0 [particles]']
+    axes = plots.plot_series(fig, series, plots.LAYOUT_AXES, markers=True)
+    assert len(axes) == 3  # one y-axis per line
+    assert [len(a.lines) for a in axes] == [1, 1, 1]
+    assert 'Sample Flow LFE' in axes[0].get_ylabel()
+    assert 'PkHt_ch0' in axes[2].get_ylabel()
+    # the legend must be on the top-most axes to stay visible
+    assert axes[2].get_legend() is not None and axes[0].get_legend() is None
+    assert len(axes[2].get_legend().get_texts()) == 3
+    # outward offsets keep the right-hand axes from overlapping
+    assert axes[1].spines['right'].get_position() == ('outward', 0)
+    assert axes[2].spines['right'].get_position() == ('outward', 52)
+    with pytest.raises(ValueError, match='Unknown layout'):
+        plots.plot_series(fig, series, 'bogus')
+
+
+def test_plot_series_overlay_shares_units_label(hk):
+    fig = Figure()
+    ax = plots.plot_series(fig, [(hk, 'Sample Flow LFE', 'a'),
+                                 (hk, 'Sample Flow LFE', 'b')],
+                           plots.LAYOUT_OVERLAY)[0]
+    assert ax.get_ylabel() == hk['Sample Flow LFE'].attrs['units']
+    ax = plots.plot_series(fig, [(hk, 'YAG Power', 'a')],
+                           plots.LAYOUT_OVERLAY)[0]
+    assert 'YAG Power' in ax.get_ylabel()
+
+
+def test_plot_series_rejects_mixing_index_and_time(hk, fitted, tmp_path):
+    dat = str(tmp_path / 'p.dat')
+    model.save_dat(fitted, dat)
+    table = model.load_dat(dat, 'particle')  # no datetime: sample index axis
+    assert model.time_axis(table)[1].dtype.kind != 'M'
+    fig = Figure()
+    with pytest.raises(ValueError, match='different datasets'):
+        plots.plot_series(fig, [(hk, 'YAG Power', 'a'),
+                                (table, 'PkHt_ch0', 'b')])
+    # one dataset with an index axis is fine
+    assert len(plots.plot_series(fig, [(table, 'PkHt_ch0', 'b'),
+                                       (table, 'PkHt_ch1', 'c')],
+                                 plots.LAYOUT_OVERLAY)) == 1
+
+
+def test_plot_psd_log_axes(processed, hk, config):
+    psd = model.process_size_distributions(processed, hk, config, 60)
+    var = 'ScatNumEnsemble'
+    top, bot = plots.plot_psd(Figure(), psd, var, time_index=3)
+    assert bot.get_yscale() == 'linear' and top.get_yscale() == 'linear'
+    top, bot = plots.plot_psd(Figure(), psd, var, 3, logvalue=True)
+    assert bot.get_yscale() == 'log' and bot.get_xscale() == 'linear'
+    top, bot = plots.plot_psd(Figure(), psd, var, 3, logy=True,
+                              logvalue=True)
+    assert top.get_yscale() == 'log' and bot.get_xscale() == 'log' \
+        and bot.get_yscale() == 'log'
+    zero = psd.copy(deep=True)
+    zero[var].values[:] = 0
+    with pytest.raises(ValueError, match='positive'):
+        plots.plot_psd(Figure(), zero, var, None, logvalue=True)
+
+
+def test_app_timeseries_lines_across_datasets(raw, hk):
+    tk = pytest.importorskip('tkinter')
+    from pysp2.gui.app import App
+    try:
+        app = App()
+    except tk.TclError:
+        pytest.skip('no display available')
+    try:
+        particles = raw.isel(event_index=slice(0, 50))
+        app.session.add('hk', hk)
+        app.session.add('particles', particles)
+        tab = app.tabs['Time series']
+        tab.select_dataset('hk')
+        tab.listbox.selection_set(tab.visible.index('YAG Power'))
+        tab.on_select()
+        tab.select_dataset('particles')
+        assert tab.selected == [('hk', 'YAG Power')]  # kept on switching
+        tab.listbox.selection_set(tab.visible.index('Flag'))
+        tab.on_select()
+        assert tab.selected == [('hk', 'YAG Power'), ('particles', 'Flag')]
+        assert tab.lines_box.size() == 2
+        tab.layout.set('overlay')
+        tab.safe_draw()
+        ax = tab.pane.figure.axes[0]
+        assert len(tab.pane.figure.axes) == 1 and len(ax.lines) == 2
+        assert 'YAG Power [hk]' in [t.get_text() for t in
+                                   ax.get_legend().get_texts()]
+        tab.layout.set('axes')
+        tab.safe_draw()
+        assert len(tab.pane.figure.axes) == 2
+        # removing a single line
+        tab.lines_box.selection_set(0)
+        tab.remove_lines()
+        assert tab.selected == [('particles', 'Flag')]
+        # closing a dataset drops its lines
+        app.session.remove('particles')
+        assert tab.selected == [] and tab.lines_box.size() == 0
+        app.update()
+        app.destroy()
+    except Exception:
+        app.destroy()
+        raise
+
+
+def test_app_timeseries_too_many_own_axes(hk):
+    tk = pytest.importorskip('tkinter')
+    from pysp2.gui.app import App
+    try:
+        app = App()
+    except tk.TclError:
+        pytest.skip('no display available')
+    try:
+        app.session.add('hk', hk)
+        tab = app.tabs['Time series']
+        names = [n for n in tab.all_names][:tab.MAX_OWN_AXES + 1]
+        tab.selected = [('hk', n) for n in names]
+        tab.layout.set('axes')
+        tab.safe_draw()
+        assert 'At most' in app.status_label['text']
+        app.destroy()
+    except Exception:
+        app.destroy()
+        raise
+
+
+# -- opening .dat files from the Open button -----------------------------------
+CONC_DAT = (
+    'Start time\tEnd time\tStart DateTime\tEnd DateTime\t'
+    'Scattering conc (#/cm3-STP)\tIncandescent conc (#/cm3-STP)\n'
+    '    0\t   60\t 3659000000\t 3659000060\t1.5\t0.2\n'
+    '   60\t  120\t 3659000060\t 3659000120\t1.7\t0.3\n')
+
+
+def test_detect_and_load_dat_files(fitted, tmp_path):
+    particle = str(tmp_path / 'p.dat')
+    model.save_dat(fitted, particle)
+    conc = tmp_path / 'c.dat'
+    conc.write_text(CONC_DAT)
+    assert model.detect_dat_type(particle) == 'particle'
+    assert model.detect_dat_type(str(conc)) == 'conc'
+
+    kind, ds = model.load_file(particle)
+    assert kind == 'dataset' and model.is_intermediate(ds)
+    assert ds.sizes['index'] == 500
+    kind, ds = model.load_file(str(conc))
+    assert kind == 'dataset' and ds.sizes['index'] == 2
+    assert 'Start DateTime' in ds.variables
+
+
+def test_unrecognised_dat_files_give_clear_errors(tmp_path):
+    arm = tmp_path / 'arm.dat'
+    arm.write_text('rBC concentration\n' * 5 + 'SP2_datetime_in_sec\tx\n')
+    with pytest.raises(ValueError, match='ARM-archive'):
+        model.load_file(str(arm))
+    junk = tmp_path / 'junk.dat'
+    junk.write_text('hello\nworld\n')
+    with pytest.raises(ValueError, match='not a recognised .dat'):
+        model.load_file(str(junk))
+    empty = tmp_path / 'empty.dat'
+    empty.write_text('')
+    with pytest.raises(ValueError, match='not a recognised .dat'):
+        model.load_file(str(empty))
+
+
+def test_app_open_handles_dat_files(fitted, tmp_path):
+    tk = pytest.importorskip('tkinter')
+    import time
+    from pysp2.gui.app import App
+    particle = str(tmp_path / 'p.dat')
+    model.save_dat(fitted, particle)
+    conc = tmp_path / 'c.dat'
+    conc.write_text(CONC_DAT)
+    try:
+        app = App()
+    except tk.TclError:
+        pytest.skip('no display available')
+    try:
+        app.open_paths([particle, str(conc)])
+        for _ in range(200):
+            app.update()
+            if len(app.session.datasets) == 2 and not app.busy:
+                break
+            time.sleep(0.05)
+        assert app.session.names() == ['p.dat', 'c.dat']
+        assert model.is_intermediate(app.session.get('p.dat'))
+        assert app.session.get('c.dat').sizes['index'] == 2
+        # the completion message survives the tabs redrawing
+        assert 'Done in' in app.status_label['text']
+        app.update()
+        app.destroy()
+    except Exception:
+        app.destroy()
+        raise
+
+
+def test_redraw_clears_errors_but_keeps_other_messages(raw):
+    tk = pytest.importorskip('tkinter')
+    from pysp2.gui.app import App
+    try:
+        app = App()
+    except tk.TclError:
+        pytest.skip('no display available')
+    try:
+        app.session.add('raw', raw.isel(event_index=slice(0, 20)))
+        tab = app.tabs['Waveforms']
+        app.status('Done in 0:05.')
+        tab.safe_draw()
+        assert app.status_label['text'] == 'Done in 0:05.'
+        app.status('Event must be between 0 and 19.', error=True)
+        tab.safe_draw()
+        assert app.status_label['text'] == ''
+        app.destroy()
+    except Exception:
+        app.destroy()
+        raise

@@ -1,0 +1,151 @@
+==================
+Graphical explorer
+==================
+
+PySP2 includes a desktop application for browsing raw and processed SP2 data
+without writing any code. It uses tkinter and matplotlib, so there is nothing
+extra to install. Start it from a terminal with:
+
+.. code-block:: bash
+
+    pysp2-gui [file1 file2 ...]
+
+or ``python -m pysp2.gui``, or from Python with ``pysp2.gui.launch()``.
+
+Loading data
+------------
+
+Use **File > Open files...** (or pass files on the command line) to load
+``.sp2b`` waveform files, ``.hk`` housekeeping files, ``.ini`` probe
+configurations, Igor ``.dat`` files (per-particle files and concentration
+files are told apart automatically) and netCDF files written by PySP2. Each
+file becomes its own dataset. To join several per-particle ``.dat`` files into
+one dataset, open them together with **File > Open particle .dat...**. Any number of datasets can be loaded at
+once; each tab has a drop-down to choose which one to show. When a single
+``.ini`` file sits next to an ``.sp2b`` file it is loaded automatically.
+
+Select a raw waveform dataset in the sidebar and choose
+**Analysis > Process raw waveforms...** to run
+:func:`pysp2.util.gaussian_fit` and :func:`pysp2.util.calc_diams_masses`. The
+result is added as a new dataset. Once you have a processed particle dataset
+and a housekeeping dataset, **Analysis > Compute size distributions...** runs
+:func:`pysp2.util.process_psds`. Datasets can be saved as netCDF from the File
+menu.
+
+Converting raw files to intermediate .dat files
+------------------------------------------------
+
+**Analysis > Convert .sp2b files to .dat...** turns any number of raw
+``.sp2b`` files into intermediate ``.dat`` particle files, one ``.dat`` per
+input file with the same base name. It needs the probe configuration
+(``.ini``), which is loaded automatically when a single ``.ini`` sits beside
+the raw files. Files are converted one at a time, so large sets do not need to
+fit in memory (expect roughly half a minute per file of 50,000 particles).
+When it finishes you can open the results straight away. The ``.dat`` files
+hold peak statistics only; sizes and masses are added later with a
+calibration, as described below.
+
+ARM aossp2.a0 netCDF files
+--------------------------
+
+The GUI can write netCDF files that follow the ARM ``aossp2.a0`` data object
+design (DOD). The dataset is built with
+:func:`act.io.arm.create_ds_from_arm_dod` from the current DOD, which is
+downloaded from ARM (``pcm.arm.gov``) the first time it is needed and cached
+in ``~/.cache/pysp2`` for when ARM cannot be reached. Alternatively give a
+local DOD file in the export dialog. Every file that is written is checked
+against the DOD afterwards, and a warning is shown if anything does not
+conform.
+
+* **Analysis > Convert .sp2b files to .dat / ARM a0 netCDF...** converts raw
+  files straight to either or both formats. This gives complete files,
+  including the raw waveforms (``data_ch0`` to ``data_ch7``).
+* **Analysis > Convert .dat files to ARM a0 netCDF...** converts intermediate
+  ``.dat`` files. A ``.dat`` holds peak statistics only, so the waveforms and
+  the ``res*`` variables cannot be filled; they are left at the fill value
+  (-9999) and the dialog tells you which ones.
+* **File > Export selected dataset as ARM aossp2.a0 netCDF...** exports a
+  processed waveform dataset or a loaded ``.dat`` dataset.
+
+The site and facility (for example ``mos`` and ``M1``) are read from
+ARM-style file names; otherwise enter them in the dialog together with the
+platform, location description, and the latitude, longitude and altitude
+(left at the fill value when blank). Files are named
+``<site>aossp2<facility>.a0.YYYYMMDD.HHMMSS.nc`` after the time of their first
+particle, and variables use the types the DOD declares (for example
+``float`` for ``date_time_wave_utc``, so use ``time`` or ``event_time`` when
+you need precise particle times).
+
+Calibrated particle sizes and masses
+------------------------------------
+
+Particle diameters and masses depend on the SP2's calibration. Load the
+``.cal`` file for your instrument with **File > Load particle calibration
+(.cal)...** (or the button in the sidebar). It is a tab-separated file with
+``CalName`` and ``CalValue`` columns, the same file that
+:class:`pysp2.util.DMTGlobals` accepts. The sidebar always shows which
+calibration is active, **File > View calibration coefficients...** lists the
+values that differ from the defaults, and the processed datasets record the
+calibration in their ``calibration`` attribute. Without a ``.cal`` file the
+default coefficients are used. Changing the calibration does not alter
+datasets that were already processed; process them again.
+
+There are three ways to get calibrated sizes and masses:
+
+* **Analysis > Process raw waveforms...** fits the waveforms of the selected
+  raw dataset and calibrates the particles.
+* **Analysis > Calculate sizes and masses from particle (.dat) data** takes
+  an intermediate particle file opened with **File > Open particle .dat...**
+  and applies the calibration. These files only hold peak statistics, so
+  they have to be calibrated before sizes exist. Several ``.dat`` files can
+  be opened at once and are joined in time.
+* **Analysis > Batch: raw files to particle data...** does everything for
+  many ``.sp2b`` files in one step: it fits and calibrates each one,
+  optionally writes the intermediate ``.dat`` files to a folder, and joins
+  all the particles into one dataset.
+
+**Analysis > Compute size distributions...** works on processed particles or
+directly on an intermediate ``.dat`` dataset, which is calibrated
+automatically with the active calibration. It also needs a housekeeping
+(``.hk``) dataset and the probe configuration (``.ini``). Raw ``.sp2b`` files
+can be named either in the ARM style or as the instrument writes them, for
+example ``20191216x193.sp2b``. Processed raw datasets can be written back out
+with **File > Save selected dataset as intermediate .dat...**.
+
+Tabs
+----
+
+Waveforms
+    Step through particle records (buttons, slider, or the arrow keys; hold
+    Shift to move 10 at a time), choose which channels to show, and see the
+    Gaussian fits and split positions of processed data. The panel on the right
+    lists every value of the current record. A filter restricts the records to
+    those where a variable lies within a range, for example only particles with
+    ``PkHt_ch1`` above a threshold.
+
+Scatter / histogram
+    Scatter, histogram, or 2-D histogram of any per-particle variables with
+    optional log axes and colouring. In a scatter plot of a waveform
+    dataset, double-click a point to jump to that particle's waveform.
+
+Time series
+    Plot any number of housekeeping or per-particle variables against time.
+    The layout can be separate panels, all lines on one plot with a shared
+    y-axis, or all lines on one plot where every line has its own y-axis
+    (coloured to match the line), which keeps variables with different units
+    or magnitudes readable. Lines are remembered when you switch dataset, so
+    you can overlay, for example, housekeeping variables and per-particle
+    variables on the same time axis. The "Lines on the plot" list shows
+    everything that is plotted and lets you remove lines. Lines from
+    different datasets can be combined as long as all of them have times.
+
+Size distributions
+    Time vs. diameter image of the size distributions. Click the image to
+    compare the distribution at that time with the mean. The colour scale,
+    the diameter axes and the value (y) axis of the distribution plot can each
+    be switched to logarithmic. Values of zero or below cannot be shown on a log
+    axis and are left out.
+
+Variables
+    A table of every variable in a dataset with its dimensions, units and
+    summary statistics.

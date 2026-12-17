@@ -41,5 +41,6 @@ size distribution timeseries data.
    particle_information
    view_hk_data
    processing_time_series
+   gui
 
 

@@ -69,6 +69,7 @@ def setup_package():
         platforms=PLATFORMS,
         include_package_data=True,
         install_requires=requirements,
+        entry_points={'console_scripts': ['pysp2-gui = pysp2.gui:main']},
         packages=find_packages(exclude=['contrib', 'docs', 
                                         'tests', 'examples']),
         project_urls={

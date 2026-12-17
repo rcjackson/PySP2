@@ -1,0 +1,1542 @@
+"""
+Tkinter application for exploring raw and processed SP2 data.
+"""
+import argparse
+import os
+import queue
+import threading
+import time
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+import numpy as np
+from matplotlib import dates as mdates
+from matplotlib.backends.backend_tkagg import (FigureCanvasTkAgg,
+                                               NavigationToolbar2Tk)
+from matplotlib.figure import Figure
+
+from . import model, plots
+
+NONE = '(none)'
+
+
+def text_colors(dark):
+    """Muted-hint and error text colours with good contrast (>= 4.5:1)
+    against typical dark and light window backgrounds."""
+    if dark:
+        return {'muted': '#a8a8a8', 'error': '#ff8a8a'}
+    return {'muted': '#595959', 'error': '#b00020'}
+
+
+def is_dark_background(root):
+    """True if the window background of the (themed) UI is dark."""
+    style = ttk.Style(root)
+    bg = style.lookup('TFrame', 'background') or root.cget('background')
+    try:
+        r, g, b = (c / 65535 for c in root.winfo_rgb(bg))
+    except tk.TclError:
+        return False
+    return 0.299 * r + 0.587 * g + 0.114 * b < 0.5
+
+
+class PlotPane(ttk.Frame):
+    """A matplotlib figure with a navigation toolbar."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.figure = Figure(figsize=(7, 5), dpi=100, layout='constrained')
+        self.canvas = FigureCanvasTkAgg(self.figure, master=self)
+        self.toolbar = NavigationToolbar2Tk(self.canvas, self,
+                                            pack_toolbar=False)
+        self.toolbar.pack(side='bottom', fill='x')
+        self.canvas.get_tk_widget().pack(side='top', fill='both', expand=True)
+
+    def show_message(self, text):
+        self.figure.clear()
+        ax = self.figure.add_subplot(111)
+        ax.text(0.5, 0.5, text, ha='center', va='center', wrap=True,
+                transform=ax.transAxes)
+        ax.set_axis_off()
+        self.canvas.draw_idle()
+
+
+class Tab(ttk.Frame):
+    """Base class: controls on the left, plot in the middle, optional side."""
+    kinds = None  # dataset kinds this tab can show (None = all)
+
+    def __init__(self, app):
+        super().__init__(app.notebook)
+        self.app = app
+        self.session = app.session
+        self.controls = ttk.Frame(self, padding=8)
+        self.controls.pack(side='left', fill='y')
+        self.side = ttk.Frame(self, padding=(0, 8, 8, 8))
+        self.side.pack(side='right', fill='y')
+        self.pane = PlotPane(self)
+        self.pane.pack(side='left', fill='both', expand=True)
+
+        self.ds_var = tk.StringVar()
+        ttk.Label(self.controls, text='Dataset').pack(anchor='w')
+        self.ds_combo = ttk.Combobox(self.controls, textvariable=self.ds_var,
+                                     state='readonly', width=30)
+        self.ds_combo.pack(anchor='w', pady=(0, 8))
+        self.ds_combo.bind('<<ComboboxSelected>>',
+                           lambda e: self.on_dataset_changed())
+
+    @property
+    def ds(self):
+        return self.session.get(self.ds_var.get())
+
+    def refresh(self):
+        """Called whenever the set of loaded datasets changes."""
+        names = self.session.names(self.kinds)
+        self.ds_combo['values'] = names
+        if self.ds_var.get() not in names:
+            self.ds_var.set(names[0] if names else '')
+            self.on_dataset_changed()
+
+    def select_dataset(self, name):
+        if name in self.ds_combo['values']:
+            self.ds_var.set(name)
+            self.on_dataset_changed()
+
+    def on_dataset_changed(self):
+        self.safe_draw()
+
+    def safe_draw(self):
+        if self.ds is None:
+            self.pane.show_message('No dataset loaded.\nUse File > Open...')
+            return
+        try:
+            self.draw()
+            self.pane.canvas.draw_idle()
+        except Exception as exc:  # report in the plot area, keep GUI alive
+            self.pane.show_message(str(exc))
+            self.app.status(str(exc), error=True)
+        else:
+            # clear a stale draw error, but keep messages such as 'Done in...'
+            if self.app.status_is_error:
+                self.app.status('')
+
+    def draw(self):
+        raise NotImplementedError
+
+    def labelled_combo(self, text, var, command=None, width=30):
+        ttk.Label(self.controls, text=text).pack(anchor='w')
+        cb = ttk.Combobox(self.controls, textvariable=var,
+                          state='readonly', width=width)
+        cb.pack(anchor='w', pady=(0, 8))
+        cb.bind('<<ComboboxSelected>>',
+                lambda e: (command or self.safe_draw)())
+        return cb
+
+
+# ---------------------------------------------------------------------------
+class WaveformTab(Tab):
+    kinds = (model.WAVEFORM,)
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.indices = np.array([], int)
+        self.pos = 0
+
+        c = self.controls
+        # Record navigation
+        nav = ttk.LabelFrame(c, text='Record', padding=6)
+        nav.pack(fill='x', pady=(0, 8))
+        self.record_label = ttk.Label(nav, text='-')
+        self.record_label.pack(anchor='w')
+        self.scale = ttk.Scale(nav, from_=0, to=0, orient='horizontal',
+                               command=self._on_scale)
+        self.scale.pack(fill='x', pady=4)
+        buttons = ttk.Frame(nav)
+        buttons.pack(fill='x')
+        for text, step in (('<<', -10), ('<', -1), ('>', 1), ('>>', 10)):
+            ttk.Button(buttons, text=text, width=4,
+                       command=lambda s=step: self.step(s)).pack(
+                side='left', expand=True)
+        goto = ttk.Frame(nav)
+        goto.pack(fill='x', pady=(6, 0))
+        ttk.Label(goto, text='Go to event #').pack(side='left')
+        self.goto_var = tk.StringVar()
+        entry = ttk.Entry(goto, textvariable=self.goto_var, width=8)
+        entry.pack(side='left', padx=4)
+        entry.bind('<Return>', lambda e: self.goto_entry())
+        ttk.Label(nav, text='Arrow keys: step (Shift: x10)',
+                  style='Muted.TLabel').pack(anchor='w', pady=(4, 0))
+
+        # Record filter
+        flt = ttk.LabelFrame(c, text='Only show records where', padding=6)
+        flt.pack(fill='x', pady=(0, 8))
+        self.filter_var = tk.StringVar(value=NONE)
+        self.filter_combo = ttk.Combobox(flt, textvariable=self.filter_var,
+                                         state='readonly', width=26)
+        self.filter_combo.pack(anchor='w')
+        row = ttk.Frame(flt)
+        row.pack(fill='x', pady=4)
+        self.fmin, self.fmax = tk.StringVar(), tk.StringVar()
+        ttk.Entry(row, textvariable=self.fmin, width=8).pack(side='left')
+        ttk.Label(row, text=' <= value <= ').pack(side='left')
+        ttk.Entry(row, textvariable=self.fmax, width=8).pack(side='left')
+        ttk.Button(flt, text='Apply filter',
+                   command=self.apply_filter).pack(anchor='w')
+
+        # Channels
+        chf = ttk.LabelFrame(c, text='Channels', padding=6)
+        chf.pack(fill='x', pady=(0, 8))
+        self.chan_vars = []
+        for i in range(8):
+            order = [0, 4, 1, 5, 2, 6, 3, 7][i]
+            var = tk.BooleanVar(value=order in (0, 1, 2, 3))
+            self.chan_vars.append((order, var))
+            ttk.Checkbutton(chf, text=model.CHANNEL_NAMES[order],
+                            variable=var, command=self.safe_draw).grid(
+                row=i // 2, column=i % 2, sticky='w')
+        self.fit_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(c, text='Show fits / split positions',
+                        variable=self.fit_var,
+                        command=self.safe_draw).pack(anchor='w')
+
+        # Side: all values of the current record
+        ttk.Label(self.side, text='Values for this record').pack(anchor='w')
+        self.info_filter = tk.StringVar()
+        self.info_filter.trace_add('write', lambda *a: self.refresh_info())
+        ttk.Entry(self.side, textvariable=self.info_filter).pack(fill='x')
+        frame = ttk.Frame(self.side)
+        frame.pack(fill='both', expand=True, pady=4)
+        self.info = ttk.Treeview(frame, columns=('value',), height=20,
+                                 selectmode='browse')
+        self.info.heading('#0', text='Variable')
+        self.info.heading('value', text='Value')
+        self.info.column('#0', width=150)
+        self.info.column('value', width=110)
+        sb = ttk.Scrollbar(frame, command=self.info.yview)
+        self.info.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        self.info.pack(side='left', fill='both', expand=True)
+
+    @property
+    def event(self):
+        if len(self.indices) == 0:
+            return None
+        return int(self.indices[self.pos])
+
+    def on_dataset_changed(self):
+        ds = self.ds
+        if ds is None:
+            self.indices = np.array([], int)
+            self.safe_draw()
+            return
+        self.filter_combo['values'] = [NONE] + model.scalar_vars(
+            ds, numeric_only=True)
+        self.filter_var.set(NONE)
+        self.fmin.set('')
+        self.fmax.set('')
+        self.apply_filter()
+
+    def apply_filter(self):
+        ds = self.ds
+        if ds is None:
+            return
+        try:
+            name = self.filter_var.get()
+            name = None if name == NONE else name
+            vmin = float(self.fmin.get()) if self.fmin.get().strip() else None
+            vmax = float(self.fmax.get()) if self.fmax.get().strip() else None
+            self.indices = model.record_filter(ds, name, vmin, vmax)
+        except ValueError as exc:
+            self.app.status(str(exc), error=True)
+            return
+        self.scale.configure(to=max(len(self.indices) - 1, 0))
+        self.show(0)
+        if len(self.indices) == 0:
+            self.app.status('No records match the filter.', error=True)
+
+    def _on_scale(self, value):
+        pos = int(round(float(value)))
+        if pos != self.pos:
+            self.show(pos)
+
+    def step(self, n):
+        self.show(self.pos + n)
+
+    def show(self, pos):
+        if len(self.indices) == 0:
+            self.pos = 0
+            self.record_label.configure(text='No records')
+            self.safe_draw()
+            self.refresh_info()
+            return
+        self.pos = int(min(max(pos, 0), len(self.indices) - 1))
+        self.scale.set(self.pos)
+        self.record_label.configure(
+            text='Event %d  (%d of %d shown)' % (
+                self.event, self.pos + 1, len(self.indices)))
+        self.safe_draw()
+        self.refresh_info()
+
+    def goto_entry(self):
+        try:
+            self.goto_event(int(self.goto_var.get()))
+        except ValueError:
+            self.app.status('Enter an integer event number.', error=True)
+
+    def goto_event(self, event_index):
+        """Shows a given event_index, resetting the filter if necessary."""
+        n = self.ds.sizes['event_index']
+        if not 0 <= event_index < n:
+            self.app.status('Event must be between 0 and %d.' % (n - 1),
+                            error=True)
+            return
+        if event_index not in self.indices:
+            self.filter_var.set(NONE)
+            self.fmin.set('')
+            self.fmax.set('')
+            self.apply_filter()
+        self.show(int(np.searchsorted(self.indices, event_index)))
+
+    def draw(self):
+        if self.event is None:
+            self.pane.show_message('No records to show.')
+            return
+        chans = [c for c, v in self.chan_vars if v.get()]
+        plots.plot_waveforms(self.pane.figure, self.ds, self.event, chans,
+                             self.fit_var.get())
+        self.pane.figure.suptitle(
+            '%s   event %d   %s' % (
+                self.ds_var.get(), self.event,
+                str(self.ds['time'].values[self.event])[:23]
+                if 'time' in self.ds.variables else ''), fontsize=10)
+
+    def refresh_info(self):
+        self.info.delete(*self.info.get_children())
+        if self.ds is None or self.event is None:
+            return
+        needle = self.info_filter.get().lower()
+        for name, text in model.event_table(self.ds, self.event):
+            if needle in name.lower():
+                self.info.insert('', 'end', text=name, values=(text,))
+
+
+# ---------------------------------------------------------------------------
+class ScatterTab(Tab):
+    def __init__(self, app):
+        super().__init__(app)
+        self.pick = None
+        self.mode = tk.StringVar(value='scatter')
+        c = self.controls
+        box = ttk.LabelFrame(c, text='Plot type', padding=6)
+        box.pack(fill='x', pady=(0, 8))
+        for text, val in (('Scatter', 'scatter'), ('Histogram of X', 'hist'),
+                          ('2-D histogram', 'hist2d')):
+            ttk.Radiobutton(box, text=text, value=val, variable=self.mode,
+                            command=self.safe_draw).pack(anchor='w')
+        self.x_var, self.y_var, self.c_var = (
+            tk.StringVar(), tk.StringVar(), tk.StringVar(value=NONE))
+        self.x_combo = self.labelled_combo('X variable', self.x_var)
+        self.y_combo = self.labelled_combo('Y variable', self.y_var)
+        self.c_combo = self.labelled_combo('Colour by (scatter)', self.c_var)
+        self.logx, self.logy = tk.BooleanVar(), tk.BooleanVar()
+        ttk.Checkbutton(c, text='Log X', variable=self.logx,
+                        command=self.safe_draw).pack(anchor='w')
+        ttk.Checkbutton(c, text='Log Y', variable=self.logy,
+                        command=self.safe_draw).pack(anchor='w')
+        row = ttk.Frame(c)
+        row.pack(anchor='w', pady=8)
+        ttk.Label(row, text='Bins').pack(side='left')
+        self.bins = tk.IntVar(value=50)
+        sp = ttk.Spinbox(row, from_=5, to=500, textvariable=self.bins,
+                         width=5, command=self.safe_draw)
+        sp.pack(side='left', padx=4)
+        sp.bind('<Return>', lambda e: self.safe_draw())
+        self.hint = ttk.Label(c, text='', style='Muted.TLabel', wraplength=220)
+        self.hint.pack(anchor='w')
+        self.pane.canvas.mpl_connect('button_press_event', self.on_click)
+
+    def on_dataset_changed(self):
+        ds = self.ds
+        if ds is not None:
+            names = model.scalar_vars(ds)
+            self.x_combo['values'] = names
+            self.y_combo['values'] = names
+            self.c_combo['values'] = [NONE] + model.scalar_vars(
+                ds, numeric_only=True)
+            self.c_var.set(NONE)
+            x, y = self._defaults(names)
+            self.x_var.set(x)
+            self.y_var.set(y)
+            self.hint.configure(
+                text='Double-click a point to open its waveform.'
+                if model.classify(ds) == model.WAVEFORM else '')
+        self.safe_draw()
+
+    @staticmethod
+    def _defaults(names):
+        for a, b in (('PkHt_ch0', 'PkHt_ch1'), ('ScatDiaSO4', 'sootDiam'),
+                     ('time', None)):
+            if a in names and (b is None or b in names):
+                rest = [n for n in names if n != a]
+                return a, (b or (rest[0] if rest else a))
+        return names[0], names[1 if len(names) > 1 else 0]
+
+    def draw(self):
+        self.pick = None
+        if not self.x_var.get():
+            raise ValueError('This dataset has no 1-D variables to plot.')
+        color = self.c_var.get()
+        ax, idx, xs, ys = plots.plot_scatter(
+            self.pane.figure, self.ds, self.x_var.get(), self.y_var.get(),
+            color=None if color == NONE else color, mode=self.mode.get(),
+            logx=self.logx.get(), logy=self.logy.get(),
+            bins=max(int(self.bins.get()), 1))
+        if idx is not None:
+            self.pick = (ax, idx, xs, ys)
+
+    @staticmethod
+    def _numeric(a):
+        return mdates.date2num(a) if a.dtype.kind == 'M' else a
+
+    def on_click(self, event):
+        if (self.pick is None or not event.dblclick or event.button != 1
+                or self.pane.toolbar.mode
+                or model.classify(self.ds) != model.WAVEFORM):
+            return
+        ax, idx, xs, ys = self.pick
+        if event.inaxes is not ax:
+            return
+        pts = ax.transData.transform(
+            np.column_stack([self._numeric(xs), self._numeric(ys)]))
+        dist = np.hypot(pts[:, 0] - event.x, pts[:, 1] - event.y)
+        k = int(np.argmin(dist))
+        if dist[k] < 20:
+            self.app.open_waveform(self.ds_var.get(), int(idx[k]))
+
+
+# ---------------------------------------------------------------------------
+class TimeSeriesTab(Tab):
+    """
+    Lines are remembered as (dataset, variable) pairs, so lines from several
+    datasets can be overlaid by switching the dataset between selections.
+    """
+    MAX_OWN_AXES = 8
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.selected = []  # [(dataset name, variable)]
+        self.visible = []
+        self.all_names = []
+        c = self.controls
+        ttk.Label(c, text='Filter variables').pack(anchor='w')
+        self.filter_var = tk.StringVar()
+        self.filter_var.trace_add('write', lambda *a: self.fill_list())
+        ttk.Entry(c, textvariable=self.filter_var).pack(fill='x', pady=(0, 4))
+        frame = ttk.Frame(c)
+        frame.pack(fill='both', expand=True)
+        self.listbox = tk.Listbox(frame, selectmode='extended', height=12,
+                                  width=32, exportselection=False)
+        sb = ttk.Scrollbar(frame, command=self.listbox.yview)
+        self.listbox.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        self.listbox.pack(side='left', fill='both', expand=True)
+        self.listbox.bind('<<ListboxSelect>>', self.on_select)
+        ttk.Label(c, text='Ctrl/Shift-click to select several. Switch '
+                  'dataset to add lines from another one.',
+                  style='Muted.TLabel', wraplength=230).pack(anchor='w',
+                                                              pady=(4, 6))
+
+        box = ttk.LabelFrame(c, text='Lines on the plot', padding=4)
+        box.pack(fill='x')
+        lines = ttk.Frame(box)
+        lines.pack(fill='x')
+        self.lines_box = tk.Listbox(lines, height=5, width=32,
+                                    selectmode='extended',
+                                    exportselection=False)
+        lsb = ttk.Scrollbar(lines, command=self.lines_box.yview)
+        self.lines_box.configure(yscrollcommand=lsb.set)
+        lsb.pack(side='right', fill='y')
+        self.lines_box.pack(side='left', fill='x', expand=True)
+        row = ttk.Frame(box)
+        row.pack(fill='x', pady=(4, 0))
+        ttk.Button(row, text='Remove', command=self.remove_lines).pack(
+            side='left', expand=True, fill='x')
+        ttk.Button(row, text='Clear all', command=self.clear_lines).pack(
+            side='left', expand=True, fill='x')
+
+        lay = ttk.LabelFrame(c, text='Layout', padding=4)
+        lay.pack(fill='x', pady=(6, 0))
+        self.layout = tk.StringVar(value=plots.LAYOUT_PANELS)
+        for text, val in (('Separate panels', plots.LAYOUT_PANELS),
+                          ('One plot, shared y-axis', plots.LAYOUT_OVERLAY),
+                          ('One plot, y-axis for each line',
+                           plots.LAYOUT_AXES)):
+            ttk.Radiobutton(lay, text=text, value=val, variable=self.layout,
+                            command=self.safe_draw).pack(anchor='w')
+        self.markers = tk.BooleanVar()
+        ttk.Checkbutton(c, text='Show markers', variable=self.markers,
+                        command=self.safe_draw).pack(anchor='w', pady=(6, 0))
+
+    # -- datasets -----------------------------------------------------------
+    def refresh(self):
+        before = list(self.selected)
+        names = set(self.session.datasets)
+        self.selected = [(d, v) for d, v in self.selected if d in names]
+        super().refresh()
+        self.fill_lines()
+        if self.selected != before:
+            self.safe_draw()
+
+    def on_dataset_changed(self):
+        ds = self.ds
+        self.all_names = [n for n in model.scalar_vars(ds, numeric_only=True)
+                          ] if ds is not None else []
+        self.fill_list()
+        self.safe_draw()
+
+    def safe_draw(self):
+        if not self.selected and self.ds is None:
+            self.pane.show_message('No dataset loaded.\nUse File > Open...')
+            return
+        super().safe_draw()
+
+    # -- selection ----------------------------------------------------------
+    def fill_list(self):
+        needle = self.filter_var.get().lower()
+        current = self.ds_var.get()
+        self.visible = [n for n in self.all_names if needle in n.lower()]
+        self.listbox.delete(0, 'end')
+        for i, n in enumerate(self.visible):
+            self.listbox.insert('end', n)
+            if (current, n) in self.selected:
+                self.listbox.selection_set(i)
+
+    def fill_lines(self):
+        self.lines_box.delete(0, 'end')
+        for dsname, var in self.selected:
+            self.lines_box.insert('end', '%s   (%s)' % (
+                var, self._short(dsname)))
+
+    @staticmethod
+    def _short(name, width=30):
+        return name if len(name) <= width else name[:width - 1] + '\u2026'
+
+    def on_select(self, event=None):
+        current = self.ds_var.get()
+        chosen = {self.visible[i] for i in self.listbox.curselection()}
+        # lines of this dataset that are hidden by the filter stay as they are
+        keep = [(d, v) for d, v in self.selected
+                if d != current or v not in self.visible]
+        new = [(current, v) for v in self.visible if v in chosen]
+        # keep the order lines were added in
+        old = [(d, v) for d, v in self.selected if (d, v) in keep + new]
+        self.selected = old + [x for x in new if x not in old]
+        self.fill_lines()
+        self.safe_draw()
+
+    def remove_lines(self):
+        drop = set(self.lines_box.curselection())
+        self.selected = [x for i, x in enumerate(self.selected)
+                         if i not in drop]
+        self.fill_lines()
+        self.fill_list()
+        self.safe_draw()
+
+    def clear_lines(self):
+        self.selected = []
+        self.fill_lines()
+        self.fill_list()
+        self.safe_draw()
+
+    # -- drawing ------------------------------------------------------------
+    def series(self):
+        several = len({d for d, _ in self.selected}) > 1
+        return [(self.session.get(d), v,
+                 '%s [%s]' % (v, self._short(d, 24)) if several else v)
+                for d, v in self.selected]
+
+    def draw(self):
+        layout = self.layout.get()
+        if layout == plots.LAYOUT_AXES and \
+                len(self.selected) > self.MAX_OWN_AXES:
+            raise ValueError('At most %d lines can each have their own '
+                             'y-axis; use separate panels or a shared '
+                             'axis.' % self.MAX_OWN_AXES)
+        plots.plot_series(self.pane.figure, self.series(), layout,
+                          self.markers.get())
+
+
+# ---------------------------------------------------------------------------
+class PSDTab(Tab):
+    kinds = (model.PSD,)
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.time_index = None
+        self.axes = None
+        self.var = tk.StringVar()
+        self.var_combo = self.labelled_combo('Distribution', self.var,
+                                             self.on_var_changed)
+        self.logc, self.logy = tk.BooleanVar(value=True), tk.BooleanVar()
+        self.logv = tk.BooleanVar()
+        ttk.Checkbutton(self.controls, text='Log colour scale',
+                        variable=self.logc,
+                        command=self.safe_draw).pack(anchor='w')
+        ttk.Checkbutton(self.controls, text='Log diameter axis',
+                        variable=self.logy,
+                        command=self.safe_draw).pack(anchor='w')
+        ttk.Checkbutton(self.controls, text='Log y axis (distribution plot)',
+                        variable=self.logv,
+                        command=self.safe_draw).pack(anchor='w')
+        nav = ttk.Frame(self.controls)
+        nav.pack(anchor='w', pady=8)
+        ttk.Button(nav, text='< Earlier', width=9,
+                   command=lambda: self.move(-1)).pack(side='left')
+        ttk.Button(nav, text='Later >', width=9,
+                   command=lambda: self.move(1)).pack(side='left')
+        ttk.Label(self.controls, text='Click the image to compare a single '
+                  'time with the mean.', style='Muted.TLabel',
+                  wraplength=220).pack(anchor='w')
+        self.pane.canvas.mpl_connect('button_press_event', self.on_click)
+
+    def on_dataset_changed(self):
+        self.time_index = None
+        ds = self.ds
+        names = model.grid_vars(ds) if ds is not None else []
+        self.var_combo['values'] = names
+        self.var.set(names[0] if names else '')
+        self.safe_draw()
+
+    def on_var_changed(self):
+        self.safe_draw()
+
+    def move(self, step):
+        if self.ds is None:
+            return
+        n = self.ds.sizes['time']
+        base = n // 2 if self.time_index is None else self.time_index
+        self.time_index = int(min(max(base + step, 0), n - 1))
+        self.safe_draw()
+
+    def draw(self):
+        if not self.var.get():
+            raise ValueError('This dataset has no (time, num_bins) '
+                             'distributions.')
+        self.axes = plots.plot_psd(self.pane.figure, self.ds, self.var.get(),
+                                   self.time_index, self.logc.get(),
+                                   self.logy.get(), self.logv.get())
+
+    def on_click(self, event):
+        if (self.axes is None or event.inaxes is not self.axes[0]
+                or self.pane.toolbar.mode or event.xdata is None):
+            return
+        clicked = np.datetime64(
+            mdates.num2date(event.xdata).replace(tzinfo=None), 'ns')
+        times = self.ds['time'].values.astype('datetime64[ns]')
+        self.time_index = int(np.argmin(np.abs(times - clicked)))
+        self.safe_draw()
+
+
+# ---------------------------------------------------------------------------
+class InfoTab(Tab):
+    def __init__(self, app):
+        super().__init__(app)
+        cols = ('dims', 'shape', 'dtype', 'units', 'long_name')
+        # replace the plot pane by the variable table
+        self.pane.pack_forget()
+        right = ttk.Frame(self)
+        right.pack(side='left', fill='both', expand=True, padx=(0, 8),
+                   pady=8)
+        self.tree = ttk.Treeview(right, columns=cols, selectmode='browse')
+        self.tree.heading('#0', text='Variable')
+        self.tree.column('#0', width=200)
+        for col, w in zip(cols, (140, 110, 80, 80, 260)):
+            self.tree.heading(col, text=col)
+            self.tree.column(col, width=w)
+        sb = ttk.Scrollbar(right, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.summary = ttk.Label(right, text='', wraplength=900)
+        self.summary.pack(side='bottom', fill='x', pady=4)
+        sb.pack(side='right', fill='y')
+        self.tree.pack(side='left', fill='both', expand=True)
+        self.tree.bind('<<TreeviewSelect>>', self.on_select)
+        self.attrs = tk.Text(self.side, width=40, height=20, wrap='word')
+        ttk.Label(self.side, text='Global attributes').pack(anchor='w')
+        self.attrs.pack(fill='both', expand=True)
+
+    def on_dataset_changed(self):
+        self.tree.delete(*self.tree.get_children())
+        self.attrs.configure(state='normal')
+        self.attrs.delete('1.0', 'end')
+        ds = self.ds
+        if ds is None:
+            return
+        for name, da in ds.variables.items():
+            self.tree.insert('', 'end', iid=str(name), text=str(name),
+                             values=(', '.join(map(str, da.dims)),
+                                     str(da.shape), str(da.dtype),
+                                     da.attrs.get('units', ''),
+                                     da.attrs.get('long_name', '')))
+        text = '\n'.join('%s: %s' % kv for kv in ds.attrs.items())
+        self.attrs.insert('1.0', text or '(none)')
+        self.attrs.configure(state='disabled')
+        self.summary.configure(text='%s dataset: %s' % (
+            model.classify(ds), ', '.join('%s=%d' % kv
+                                          for kv in ds.sizes.items())))
+
+    def on_select(self, event=None):
+        sel = self.tree.selection()
+        if sel and self.ds is not None:
+            self.summary.configure(
+                text=model.variable_summary(self.ds, sel[0]))
+
+    def safe_draw(self):
+        pass
+
+
+# ---------------------------------------------------------------------------
+class App(tk.Tk):
+    def __init__(self, paths=()):
+        super().__init__()
+        self.title('PySP2 Data Explorer')
+        self.geometry('1400x850')
+        self.session = model.Session()
+        self._setup_styles()
+        self.results = queue.Queue()
+        self.messages = queue.Queue()
+        self.task_start, self.task_text = 0.0, ''
+        self.task_done = self.task_total = None
+        self.busy = False
+
+        self._build_menu()
+        self._build_status()
+        body = ttk.PanedWindow(self, orient='horizontal')
+        body.pack(fill='both', expand=True)
+        self._build_sidebar(body)
+        self.notebook = ttk.Notebook(body)
+        body.add(self.notebook, weight=1)
+
+        self.tabs = {
+            'Waveforms': WaveformTab(self),
+            'Scatter / histogram': ScatterTab(self),
+            'Time series': TimeSeriesTab(self),
+            'Size distributions': PSDTab(self),
+            'Variables': InfoTab(self),
+        }
+        for title, tab in self.tabs.items():
+            self.notebook.add(tab, text=title)
+
+        self.session.subscribe(self.on_session_changed)
+        self.bind('<Left>', lambda e: self._key_step(-1, e))
+        self.bind('<Right>', lambda e: self._key_step(1, e))
+        self.bind('<Shift-Left>', lambda e: self._key_step(-10, e))
+        self.bind('<Shift-Right>', lambda e: self._key_step(10, e))
+        self.on_session_changed()
+        if paths:
+            self.after(100, lambda: self.open_paths(list(paths)))
+
+    # -- layout -----------------------------------------------------------
+    def _setup_styles(self):
+        """Label styles whose colours stay readable in dark mode. Normal
+        text keeps the theme's own colour, which follows the system."""
+        self.dark = is_dark_background(self)
+        colors = text_colors(self.dark)
+        style = ttk.Style(self)
+        style.configure('Muted.TLabel', foreground=colors['muted'])
+        style.configure('StatusError.TLabel', foreground=colors['error'])
+
+    def _build_menu(self):
+        bar = tk.Menu(self)
+        file = tk.Menu(bar, tearoff=False)
+        file.add_command(label='Open files...', command=self.cmd_open)
+        file.add_command(label='Open particle .dat...',
+                         command=lambda: self.cmd_open_dat('particle'))
+        file.add_command(label='Open concentration .dat...',
+                         command=lambda: self.cmd_open_dat('conc'))
+        file.add_command(label='Load probe config (.ini)...',
+                         command=self.cmd_open_ini)
+        file.add_separator()
+        file.add_command(label='Load particle calibration (.cal)...',
+                         command=self.cmd_open_cal)
+        file.add_command(label='View calibration coefficients...',
+                         command=self.cmd_view_cal)
+        file.add_command(label='Revert to default calibration',
+                         command=lambda: self.session.set_calibration(None))
+        file.add_separator()
+        file.add_command(label='Save selected dataset as netCDF...',
+                         command=self.cmd_save)
+        file.add_command(label='Save selected dataset as intermediate '
+                               '.dat...', command=self.cmd_save_dat)
+        file.add_command(label='Export selected dataset as ARM aossp2.a0 '
+                               'netCDF...', command=self.cmd_export_a0)
+        file.add_command(label='Close selected dataset(s)',
+                         command=self.cmd_close)
+        file.add_separator()
+        file.add_command(label='Quit', command=self.destroy)
+        bar.add_cascade(label='File', menu=file)
+        analysis = tk.Menu(bar, tearoff=False)
+        analysis.add_command(label='Process raw waveforms...',
+                             command=self.cmd_process)
+        analysis.add_command(label='Convert .sp2b files to .dat / ARM '
+                                   'a0 netCDF...',
+                             command=self.cmd_convert)
+        analysis.add_command(label='Convert .dat files to ARM a0 netCDF...',
+                             command=self.cmd_dat_to_a0)
+        analysis.add_command(label='Calculate sizes and masses from '
+                                   'particle (.dat) data',
+                             command=self.cmd_calibrate)
+        analysis.add_command(label='Batch: raw files to particle data...',
+                             command=self.cmd_batch)
+        analysis.add_separator()
+        analysis.add_command(label='Compute size distributions...',
+                             command=self.cmd_psd)
+        bar.add_cascade(label='Analysis', menu=analysis)
+        self.config(menu=bar)
+
+    def _build_status(self):
+        bar = ttk.Frame(self)
+        bar.pack(side='bottom', fill='x')
+        self.status_label = ttk.Label(bar, text='', anchor='w')
+        self.status_label.pack(side='left', fill='x', expand=True, padx=6)
+        self.progress = ttk.Progressbar(bar, mode='indeterminate', length=120)
+
+    def _build_sidebar(self, body):
+        side = ttk.Frame(body, padding=8, width=240)
+        ttk.Label(side, text='Loaded datasets').pack(anchor='w')
+        self.dataset_list = tk.Listbox(side, height=12, width=32,
+                                       exportselection=False,
+                                       selectmode='extended')
+        self.dataset_list.pack(fill='x', pady=4)
+        row = ttk.Frame(side)
+        row.pack(fill='x')
+        ttk.Button(row, text='Open...', command=self.cmd_open).pack(
+            side='left', expand=True, fill='x')
+        ttk.Button(row, text='Close', command=self.cmd_close).pack(
+            side='left', expand=True, fill='x')
+        self.config_label = ttk.Label(side, text='', wraplength=220,
+                                      style='Muted.TLabel')
+        self.config_label.pack(anchor='w', pady=(12, 0))
+        self.cal_label = ttk.Label(side, text='', wraplength=220,
+                                   style='Muted.TLabel')
+        self.cal_label.pack(anchor='w', pady=(8, 2))
+        ttk.Button(side, text='Load calibration (.cal)...',
+                   command=self.cmd_open_cal).pack(fill='x')
+        body.add(side, weight=0)
+
+    # -- state --------------------------------------------------------------
+    status_is_error = False
+
+    def status(self, text, error=False):
+        self.status_is_error = error
+        self.status_label.configure(
+            text=text, style='StatusError.TLabel' if error else 'TLabel')
+
+    def on_session_changed(self):
+        self.listed = list(self.session.datasets)
+        self.dataset_list.delete(0, 'end')
+        for name in self.listed:
+            self.dataset_list.insert(
+                'end', '%s  [%s]' % (name, model.classify(
+                    self.session.datasets[name])))
+        cfg = self.session.config_path
+        self.config_label.configure(
+            text='Probe config: ' + (os.path.basename(cfg) if cfg else
+                                     'none loaded (needed to process raw '
+                                     'waveforms)'))
+        self.cal_label.configure(
+            text='Particle calibration: ' + self.session.calibration_name())
+        for tab in self.tabs.values():
+            tab.refresh()
+
+    def selected_name(self):
+        sel = self.dataset_list.curselection()
+        if sel:
+            return self.listed[sel[0]]
+        return self.listed[-1] if self.listed else None
+
+    def _key_step(self, n, event):
+        if self.notebook.select() != str(self.tabs['Waveforms']):
+            return
+        if isinstance(event.widget, (tk.Entry, ttk.Entry, tk.Text)):
+            return
+        self.tabs['Waveforms'].step(n)
+
+    def open_waveform(self, name, event_index):
+        tab = self.tabs['Waveforms']
+        tab.select_dataset(name)
+        tab.goto_event(event_index)
+        self.notebook.select(tab)
+
+    def show_dataset(self, name):
+        """Selects ``name`` in the most relevant tab."""
+        kind = model.classify(self.session.get(name))
+        title = {model.WAVEFORM: 'Waveforms', model.PSD: 'Size distributions',
+                 model.TIMESERIES: 'Time series',
+                 model.TABLE: 'Scatter / histogram'}[kind]
+        for tab in self.tabs.values():
+            tab.select_dataset(name)
+        self.notebook.select(self.tabs[title])
+
+    # -- background tasks ---------------------------------------------------
+    def report(self, text, done=None, total=None):
+        """Progress callback for worker threads (thread-safe)."""
+        self.messages.put((text, done, total))
+
+    @staticmethod
+    def _clock(seconds):
+        seconds = int(round(seconds))
+        h, rem = divmod(seconds, 3600)
+        m, sec = divmod(rem, 60)
+        return '%d:%02d:%02d' % (h, m, sec) if h else '%d:%02d' % (m, sec)
+
+    def _task_status(self):
+        """Status line: counts, elapsed time and ETA first, then the step."""
+        elapsed = time.monotonic() - self.task_start
+        done, total = self.task_done, self.task_total
+        if total:
+            info = '%d of %d finished, %d%%, %s elapsed' % (
+                done, total, 100 * done / total, self._clock(elapsed))
+            if done > 0:
+                info += ', about %s left' % self._clock(
+                    elapsed / done * (total - done))
+        else:
+            info = '%s elapsed' % self._clock(elapsed)
+        self.status('[%s]  %s' % (info, self.task_text))
+
+    def run_task(self, message, func, on_done):
+        if self.busy:
+            messagebox.showinfo('Busy', 'Please wait for the current task.')
+            return
+        self.busy = True
+        self.task_start = time.monotonic()
+        self.task_text = message
+        self.task_done = self.task_total = None
+        self._task_status()
+        self.progress.configure(mode='indeterminate', value=0)
+        self.progress.pack(side='right', padx=6, pady=2)
+        self.progress.start(12)
+
+        def work():
+            try:
+                self.results.put((on_done, func(), None))
+            except Exception as exc:
+                self.results.put((on_done, None, exc))
+        threading.Thread(target=work, daemon=True).start()
+        self.after(100, self._poll)
+
+    def _poll(self):
+        try:
+            while True:
+                text, done, total = self.messages.get_nowait()
+                self.task_text = text
+                if total:
+                    if str(self.progress.cget('mode')) != 'determinate':
+                        self.progress.stop()
+                        self.progress.configure(mode='determinate',
+                                                maximum=total)
+                    self.progress.configure(maximum=total, value=done or 0)
+                    self.task_done, self.task_total = done or 0, total
+        except queue.Empty:
+            pass
+        try:
+            on_done, result, exc = self.results.get_nowait()
+        except queue.Empty:
+            self._task_status()  # keeps the elapsed time ticking
+            self.after(100, self._poll)
+            return
+        elapsed = time.monotonic() - self.task_start
+        self.busy = False
+        self.progress.stop()
+        self.progress.pack_forget()
+        if exc is not None:
+            self.status(str(exc), error=True)
+            messagebox.showerror('Error', str(exc))
+        else:
+            self.status('Done in %s.' % self._clock(elapsed))
+            on_done(result)
+
+    # -- commands -----------------------------------------------------------
+    def cmd_open(self):
+        paths = filedialog.askopenfilenames(
+            title='Open SP2 files',
+            filetypes=[('SP2 files', '*.sp2b *.hk *.ini *.dat *.nc'),
+                       ('All files', '*.*')])
+        if paths:
+            self.open_paths(list(paths))
+
+    def open_paths(self, paths):
+        def load():
+            items = []
+            for i, p in enumerate(paths):
+                name = os.path.basename(p)
+                self.report('Reading %s (%d of %d)...' % (
+                    name, i + 1, len(paths)), i, len(paths))
+                kind, obj = model.load_file(p)
+                items.append((p, kind, obj))
+                what = ('probe configuration' if kind == 'config'
+                        else model.describe(obj))
+                self.report('%s: %s' % (name, what), i + 1, len(paths))
+            return items
+
+        def done(items):
+            last = None
+            for path, kind, obj in items:
+                if kind == 'config':
+                    self.session.set_config(obj, path)
+                    continue
+                last = self.session.add(os.path.basename(path), obj)
+                if path.lower().endswith('.sp2b') and \
+                        self.session.config is None:
+                    ini = model.find_sibling_ini(path)
+                    if ini:
+                        self.session.set_config(
+                            model.load_file(ini)[1], ini)
+            if last:
+                self.show_dataset(last)
+        self.run_task('Loading %d file(s)...' % len(paths), load, done)
+
+    def cmd_open_dat(self, dat_type):
+        paths = filedialog.askopenfilenames(
+            title='Open %s .dat' % dat_type,
+            filetypes=[('Igor .dat', '*.dat'), ('All files', '*.*')])
+        if not paths:
+            return
+        name = os.path.basename(paths[0]) + (
+            ' +%d more' % (len(paths) - 1) if len(paths) > 1 else '')
+
+        def done(ds):
+            self.show_dataset(self.session.add(name, ds))
+        self.run_task('Loading...',
+                      lambda: model.load_dat(list(paths), dat_type, self.report), done)
+
+    def cmd_open_ini(self):
+        self.ask_ini()
+
+    def ask_ini(self):
+        path = filedialog.askopenfilename(
+            title='Select the probe configuration (.ini) file',
+            filetypes=[('INI files', '*.ini'), ('All files', '*.*')])
+        if not path:
+            return None
+        try:
+            self.session.set_config(model.load_file(path)[1], path)
+        except Exception as exc:
+            messagebox.showerror('Error', str(exc))
+            return None
+        return self.session.config
+
+    def cmd_save(self):
+        name = self.selected_name()
+        if name is None:
+            return
+        path = filedialog.asksaveasfilename(
+            defaultextension='.nc', initialfile=name + '.nc',
+            filetypes=[('netCDF', '*.nc')])
+        if path:
+            self.run_task('Saving...',
+                          lambda: self.session.get(name).to_netcdf(path),
+                          lambda _: None)
+
+    def selected_names(self):
+        """All datasets selected in the sidebar (none if nothing is.)"""
+        return [self.listed[i] for i in self.dataset_list.curselection()]
+
+    def cmd_close(self):
+        names = self.selected_names()
+        if not names:
+            self.status('Select the dataset(s) to close in the list '
+                        '(Shift/Ctrl-click for several).')
+            return
+        self.session.remove_many(names)
+        self.status('Closed %d dataset(s).' % len(names))
+
+    def _tag(self, ds):
+        ds.attrs['calibration'] = self.session.calibration_name()
+        return ds
+
+    def cmd_open_cal(self):
+        path = filedialog.askopenfilename(
+            title='Select a particle calibration (.cal) file',
+            filetypes=[('Calibration files', '*.cal *.txt'),
+                       ('All files', '*.*')])
+        if not path:
+            return False
+        try:
+            cal, overrides = model.load_calibration(path)
+        except ValueError as exc:
+            messagebox.showerror('Calibration', str(exc))
+            return False
+        self.session.set_calibration(cal, path)
+        self.status('Loaded %d calibration coefficients from %s. Results '
+                    'you already processed are not changed.' % (
+                        len(overrides), os.path.basename(path)))
+        return True
+
+    def cmd_view_cal(self):
+        win = tk.Toplevel(self)
+        win.title('Calibration: ' + self.session.calibration_name())
+        tree = ttk.Treeview(win, columns=('default', 'current'), height=16)
+        tree.heading('#0', text='Coefficient')
+        tree.heading('default', text='Default')
+        tree.heading('current', text='In use')
+        for col in ('#0', 'default', 'current'):
+            tree.column(col, width=170)
+        rows = model.calibration_table(self.session.active_calibration())
+        for name, default, cur in rows:
+            tree.insert('', 'end', text=name, values=(default, cur))
+        tree.pack(fill='both', expand=True, padx=8, pady=8)
+        ttk.Label(win, text='%d coefficient(s) differ from the defaults.'
+                  % len(rows) if rows else 'Using the default coefficients.'
+                  ).pack(pady=(0, 8))
+
+    def _need_config(self):
+        return self.session.config or self.ask_ini()
+
+    def cmd_process(self):
+        name = self.selected_name()
+        ds = self.session.get(name) if name else None
+        if ds is None or model.classify(ds) != model.WAVEFORM:
+            messagebox.showinfo('Process raw waveforms',
+                                'Select a raw waveform (.sp2b) dataset in '
+                                'the list first.')
+            return
+        config = self._need_config()
+        if config is None:
+            return
+        cal = self.session.active_calibration()
+        label = self.session.calibration_name()
+        self.run_task(
+            'Fitting waveforms and calculating sizes and masses '
+            '(calibration: %s)...' % label,
+            lambda: model.process_waveforms(ds, config, cal, None,
+                                            self.report),
+            lambda res: self.show_dataset(
+                self.session.add(name + ' (processed)', self._tag(res))))
+
+    def cmd_calibrate(self):
+        name = self.selected_name()
+        ds = self.session.get(name) if name else None
+        if ds is None or not model.is_intermediate(ds):
+            messagebox.showinfo(
+                'Calculate sizes and masses',
+                'Select a particle dataset with peak statistics in the '
+                'list first, for example an intermediate .dat file opened '
+                'with File > Open particle .dat.')
+            return
+        cal = self.session.active_calibration()
+        self.run_task(
+            'Calculating sizes and masses (calibration: %s)...' %
+            self.session.calibration_name(),
+            lambda: model.calibrate_particles(ds, cal),
+            lambda res: self.show_dataset(
+                self.session.add(name + ' (calibrated)', self._tag(res))))
+
+    def cmd_save_dat(self):
+        name = self.selected_name()
+        ds = self.session.get(name) if name else None
+        if ds is None:
+            return
+        path = filedialog.asksaveasfilename(
+            defaultextension='.dat', filetypes=[('Igor .dat', '*.dat')])
+        if path:
+            try:
+                model.save_dat(ds, path)
+            except Exception as exc:
+                messagebox.showerror('Error', str(exc))
+            else:
+                self.status('Wrote %s' % path)
+
+    # -- ARM aossp2.a0 / .dat conversion -----------------------------------
+    a0_meta = {}  # remembered between commands
+
+    def _options_dialog(self, title, formats=False, initialdir=None,
+                        defaults=None):
+        """
+        Asks for the output folder and the metadata of the ARM a0 files.
+        Returns a dict or None if cancelled.
+        """
+        meta = dict(self.a0_meta)
+        meta.update({k: v for k, v in (defaults or {}).items() if v})
+        win = tk.Toplevel(self)
+        win.title(title)
+        win.transient(self)
+        win.columnconfigure(1, weight=1)
+        row = 0
+        want_dat = tk.BooleanVar(value=True)
+        want_a0 = tk.BooleanVar(value=True)
+        if formats:
+            ttk.Label(win, text='Write').grid(row=row, column=0, padx=8,
+                                              pady=4, sticky='w')
+            box = ttk.Frame(win)
+            box.grid(row=row, column=1, sticky='w')
+            ttk.Checkbutton(box, text='intermediate .dat',
+                            variable=want_dat).pack(side='left')
+            ttk.Checkbutton(box, text='ARM aossp2.a0 netCDF',
+                            variable=want_a0).pack(side='left', padx=8)
+            row += 1
+        out = tk.StringVar(value=initialdir or '')
+        ttk.Label(win, text='Output folder').grid(row=row, column=0, padx=8,
+                                                  pady=4, sticky='w')
+        ttk.Entry(win, textvariable=out, width=46).grid(row=row, column=1,
+                                                        sticky='ew')
+        ttk.Button(win, text='Browse...', command=lambda: out.set(
+            filedialog.askdirectory(parent=win, initialdir=out.get() or None)
+            or out.get())).grid(row=row, column=2, padx=8)
+        row += 1
+        ttk.Separator(win).grid(row=row, column=0, columnspan=3,
+                                sticky='ew', pady=6)
+        row += 1
+        ttk.Label(win, text='ARM netCDF metadata (site and facility are '
+                  'taken from ARM-style file names when left blank)',
+                  style='Muted.TLabel').grid(row=row, column=0, columnspan=3,
+                                          padx=8, sticky='w')
+        row += 1
+        fields = {}
+        for key, text in (('site_id', 'Site (e.g. mos)'),
+                          ('facility_id', 'Facility (e.g. M1)'),
+                          ('platform_id', 'Platform'),
+                          ('location_description', 'Location description'),
+                          ('lat', 'Latitude [deg N]'),
+                          ('lon', 'Longitude [deg E]'),
+                          ('alt', 'Altitude [m MSL]'),
+                          ('dod_file', 'DOD file (optional)')):
+            fields[key] = tk.StringVar(value=str(meta.get(key, '') or ''))
+            ttk.Label(win, text=text).grid(row=row, column=0, padx=8, pady=2,
+                                           sticky='w')
+            ttk.Entry(win, textvariable=fields[key]).grid(
+                row=row, column=1, sticky='ew')
+            if key == 'dod_file':
+                ttk.Button(win, text='Browse...', command=lambda: fields[
+                    'dod_file'].set(filedialog.askopenfilename(
+                        parent=win, title='aossp2.a0 DOD (.json)') or fields[
+                        'dod_file'].get())).grid(row=row, column=2, padx=8)
+            row += 1
+        ttk.Label(win, text='Without a DOD file the current aossp2.a0 DOD '
+                  'is downloaded from ARM.', style='Muted.TLabel').grid(
+            row=row, column=0, columnspan=3, padx=8, sticky='w')
+        row += 1
+        result = {}
+
+        def ok():
+            vals = {k: v.get().strip() for k, v in fields.items()}
+            for k in ('lat', 'lon', 'alt'):
+                try:
+                    if vals[k]:
+                        float(vals[k])
+                except ValueError:
+                    messagebox.showerror('Metadata', '%s must be a number.'
+                                         % k, parent=win)
+                    return
+            if not os.path.isdir(out.get()):
+                messagebox.showerror('Output folder', 'Choose an existing '
+                                     'output folder.', parent=win)
+                return
+            if formats and not (want_dat.get() or want_a0.get()):
+                messagebox.showerror('Write', 'Choose at least one format.',
+                                     parent=win)
+                return
+            result.update(vals)
+            result.update(out_dir=out.get(), dat=want_dat.get(),
+                          a0=want_a0.get())
+            win.destroy()
+        btns = ttk.Frame(win)
+        btns.grid(row=row, column=0, columnspan=3, pady=10)
+        ttk.Button(btns, text='OK', command=ok).pack(side='left', padx=4)
+        ttk.Button(btns, text='Cancel', command=win.destroy).pack(
+            side='left')
+        win.grab_set()
+        self.wait_window(win)
+        if not result:
+            return None
+        self.a0_meta = {k: v for k, v in result.items()
+                        if k in fields and v}
+        return result
+
+    @staticmethod
+    def _meta_of(opts):
+        return {k: opts[k] for k in ('site_id', 'facility_id',
+                                     'platform_id', 'location_description',
+                                     'lat', 'lon', 'alt')}
+
+    def _check_a0(self, paths, dod_file):
+        """Problems of each written .nc against the DOD."""
+        if any(p.endswith('.nc') for p in paths):
+            self.report('Checking the netCDF file(s) against the DOD...')
+        dod = model.get_dod_file(dod_file or None)
+        return {p: model.validate_a0(p, dod) for p in paths
+                if p.endswith('.nc')}
+
+    def _report_a0(self, problems, unfilled=()):
+        bad = {os.path.basename(p): pr for p, pr in problems.items() if pr}
+        text = []
+        if unfilled:
+            text.append('Not available in a .dat file, left at the fill '
+                        'value -9999:\n' + ', '.join(unfilled))
+        if bad:
+            text.append('Does NOT conform to the DOD:\n' + '\n'.join(
+                '%s: %s' % (n, '; '.join(pr[:5])) for n, pr in bad.items()))
+        if text:
+            messagebox.showwarning('ARM aossp2.a0', '\n\n'.join(text))
+        return not bad
+
+    def cmd_convert(self):
+        paths = filedialog.askopenfilenames(
+            title='Select the raw .sp2b files to convert',
+            filetypes=[('SP2 raw', '*.sp2b'), ('All files', '*.*')])
+        if not paths:
+            return
+        paths = sorted(paths)
+        config = self._need_config()
+        if config is None:
+            return
+        site, fac = model.parse_arm_name(paths[0])
+        opts = self._options_dialog(
+            'Convert %d raw file(s)' % len(paths), formats=True,
+            initialdir=os.path.dirname(paths[0]),
+            defaults={'site_id': site, 'facility_id': fac})
+        if opts is None:
+            return
+        out_dir, want_dat, want_a0 = (opts['out_dir'], opts['dat'],
+                                      opts['a0'])
+        exists = [p for p in paths if want_dat
+                  and os.path.exists(model.dat_name(p, out_dir))]
+        if exists and not messagebox.askyesno(
+                'Overwrite?', '%d of the .dat files already exist in that '
+                'folder. Overwrite them?' % len(exists)):
+            return
+        meta = self._meta_of(opts) if want_a0 else None
+        dod = opts['dod_file']
+
+        def work():
+            written = model.convert_files(paths, config, out_dir, want_dat,
+                                          meta, dod or None,
+                                          self.report)
+            return written, self._check_a0(written, dod)
+
+        def done(res):
+            written, problems = res
+            ok = self._report_a0(problems)
+            self.status('Wrote %d file(s) to %s%s' % (
+                len(written), out_dir,
+                '' if ok else ' (see the warning about the DOD)'))
+            dats = [w for w in written if w.endswith('.dat')]
+            if dats and messagebox.askyesno(
+                    'Convert', 'Open the %d .dat file(s) now?' % len(dats)):
+                self.show_dataset(self.session.add(
+                    '%d .dat file(s)' % len(dats),
+                    model.load_dat(dats, 'particle')))
+        self.run_task('Converting %d file(s)...' % len(paths), work, done)
+
+    def cmd_dat_to_a0(self):
+        paths = filedialog.askopenfilenames(
+            title='Select intermediate .dat files',
+            filetypes=[('Igor .dat', '*.dat'), ('All files', '*.*')])
+        if not paths:
+            return
+        paths = sorted(paths)
+        site, fac = model.parse_arm_name(paths[0])
+        opts = self._options_dialog(
+            'Convert %d .dat file(s) to ARM aossp2.a0' % len(paths),
+            initialdir=os.path.dirname(paths[0]),
+            defaults={'site_id': site, 'facility_id': fac})
+        if opts is None:
+            return
+        meta, dod, out_dir = (self._meta_of(opts), opts['dod_file'],
+                              opts['out_dir'])
+        config = self.session.config
+
+        def work():
+            written, unfilled = model.convert_dat_to_a0(
+                paths, out_dir, meta, config, dod or None, self.report)
+            return written, unfilled, self._check_a0(written, dod)
+
+        def done(res):
+            written, unfilled, problems = res
+            ok = self._report_a0(problems, unfilled)
+            self.status('Wrote %d netCDF file(s) to %s%s' % (
+                len(written), out_dir,
+                '' if ok else ' (see the warning about the DOD)'))
+        self.run_task('Converting %d .dat file(s)...' % len(paths), work,
+                      done)
+
+    def cmd_export_a0(self):
+        name = self.selected_name()
+        ds = self.session.get(name) if name else None
+        if ds is None or not model.is_intermediate(ds):
+            messagebox.showinfo(
+                'Export ARM aossp2.a0',
+                'Select a processed waveform dataset or an intermediate '
+                '.dat dataset in the list first. (To export straight from '
+                'raw files use Analysis > Convert .sp2b files.)')
+            return
+        site, fac = model.parse_arm_name(name)
+        opts = self._options_dialog(
+            'Export to ARM aossp2.a0', defaults={
+                'site_id': site, 'facility_id': fac})
+        if opts is None:
+            return
+        meta, dod, out_dir = (self._meta_of(opts), opts['dod_file'],
+                              opts['out_dir'])
+        config = self.session.config
+
+        def work():
+            m = dict(meta)
+            out, unfilled = model.build_a0(ds, config, m, dod or None,
+                                           source=name)
+            path = model.write_a0(out, os.path.join(
+                out_dir, model.a0_filename(out)))
+            return path, unfilled, self._check_a0([path], dod)
+
+        def done(res):
+            path, unfilled, problems = res
+            ok = self._report_a0(problems, unfilled)
+            self.status('Wrote %s%s' % (
+                path, '' if ok else ' (see the warning about the DOD)'))
+        self.run_task('Exporting to ARM aossp2.a0...', work, done)
+
+    def cmd_batch(self):
+        win = tk.Toplevel(self)
+        win.title('Batch processing')
+        win.transient(self)
+        files = []
+        lb = tk.Listbox(win, width=70, height=8, selectmode='extended')
+        lb.grid(row=0, column=0, columnspan=3, padx=8, pady=8)
+
+        def add():
+            for p in filedialog.askopenfilenames(
+                    parent=win, filetypes=[('SP2 raw', '*.sp2b')]):
+                if p not in files:
+                    files.append(p)
+                    lb.insert('end', p)
+
+        def remove():
+            for i in reversed(lb.curselection()):
+                lb.delete(i)
+                del files[i]
+        ttk.Button(win, text='Add .sp2b files...', command=add).grid(
+            row=1, column=0, padx=8, sticky='w')
+        ttk.Button(win, text='Remove selected', command=remove).grid(
+            row=1, column=1, sticky='w')
+        cal_text = tk.StringVar()
+
+        def update_cal():
+            cal_text.set('Calibration: ' + self.session.calibration_name())
+        update_cal()
+        ttk.Label(win, textvariable=cal_text).grid(
+            row=2, column=0, columnspan=2, padx=8, pady=(10, 0), sticky='w')
+        ttk.Button(win, text='Load .cal...',
+                   command=lambda: (self.cmd_open_cal(), update_cal())
+                   ).grid(row=2, column=2, padx=8, pady=(10, 0))
+        write = tk.BooleanVar(value=True)
+        ttk.Checkbutton(win, text='Write intermediate .dat files to:',
+                        variable=write).grid(row=3, column=0, padx=8,
+                                             pady=(10, 0), sticky='w')
+        out = tk.StringVar()
+        ttk.Entry(win, textvariable=out, width=40).grid(
+            row=3, column=1, pady=(10, 0), sticky='ew')
+        ttk.Button(win, text='Browse...', command=lambda: out.set(
+            filedialog.askdirectory(parent=win) or out.get())).grid(
+            row=3, column=2, padx=8, pady=(10, 0))
+
+        def run():
+            if not files:
+                messagebox.showinfo('Batch', 'Add at least one .sp2b file.',
+                                    parent=win)
+                return
+            if write.get() and not os.path.isdir(out.get()):
+                messagebox.showinfo('Batch', 'Choose an existing output '
+                                    'folder for the .dat files.', parent=win)
+                return
+            config = self._need_config()
+            if config is None:
+                return
+            paths, out_dir = list(files), out.get() if write.get() else None
+            cal = self.session.active_calibration()
+            win.destroy()
+            self.run_task(
+                'Processing %d file(s)...' % len(paths),
+                lambda: model.run_batch(paths, config, cal, out_dir,
+                                        self.report),
+                lambda res: self.show_dataset(self.session.add(
+                    '%d file(s) (particles)' % len(paths), self._tag(res))))
+        row = ttk.Frame(win)
+        row.grid(row=4, column=0, columnspan=3, pady=12)
+        ttk.Button(row, text='Run', command=run).pack(side='left', padx=4)
+        ttk.Button(row, text='Cancel', command=win.destroy).pack(side='left')
+
+    def cmd_psd(self):
+        parts = [n for n in self.session.names((model.WAVEFORM, model.TABLE))
+                 if 'DateTimeWaveUTC' in self.session.get(n).variables
+                 and (model.has_sizes(self.session.get(n))
+                      or model.is_intermediate(self.session.get(n)))]
+        hks = [n for n in self.session.names((model.TIMESERIES,))
+               if 'Timestamp' in self.session.get(n).variables]
+        if not parts or not hks:
+            messagebox.showinfo(
+                'Size distributions',
+                'This needs a particle dataset (processed waveforms, or an '
+                'intermediate .dat file, which is calibrated automatically) '
+                'and a housekeeping (.hk) dataset.')
+            return
+        config = self._need_config()
+        if config is None:
+            return
+        opts = self._psd_dialog(parts, hks)
+        if opts is None:
+            return
+        part, hk, interval = opts
+        cal = self.session.active_calibration()
+        self.run_task(
+            'Computing size distributions (calibration: %s)...' %
+            self.session.calibration_name(),
+            lambda: model.process_size_distributions(
+                self.session.get(part), self.session.get(hk), config,
+                interval, cal),
+            lambda res: self.show_dataset(self.session.add(
+                part + ' (size distributions)', self._tag(res))))
+
+    def _psd_dialog(self, parts, hks):
+        win = tk.Toplevel(self)
+        win.title('Size distributions')
+        win.transient(self)
+        pv, hv = tk.StringVar(value=parts[-1]), tk.StringVar(value=hks[-1])
+        iv = tk.IntVar(value=60)
+        for i, (text, var, vals) in enumerate(
+                (('Particle data', pv, parts), ('Housekeeping data', hv, hks))):
+            ttk.Label(win, text=text).grid(row=i, column=0, padx=8, pady=4,
+                                           sticky='w')
+            ttk.Combobox(win, textvariable=var, values=vals, width=40,
+                         state='readonly').grid(row=i, column=1, padx=8)
+        ttk.Label(win, text='Averaging interval [s]').grid(
+            row=2, column=0, padx=8, pady=4, sticky='w')
+        ttk.Spinbox(win, from_=1, to=86400, textvariable=iv, width=8).grid(
+            row=2, column=1, padx=8, sticky='w')
+        out = {}
+
+        def ok():
+            out['v'] = (pv.get(), hv.get(), int(iv.get()))
+            win.destroy()
+        row = ttk.Frame(win)
+        row.grid(row=3, column=0, columnspan=2, pady=8)
+        ttk.Button(row, text='OK', command=ok).pack(side='left', padx=4)
+        ttk.Button(row, text='Cancel', command=win.destroy).pack(side='left')
+        win.grab_set()
+        self.wait_window(win)
+        return out.get('v')
+
+
+def launch(paths=()):
+    """Starts the PySP2 data explorer. Optionally opens ``paths`` at start."""
+    app = App(paths)
+    app.mainloop()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description='Explore raw and processed SP2 data.')
+    parser.add_argument('files', nargs='*',
+                        help='.sp2b, .hk, .ini, .dat or netCDF files to open')
+    args = parser.parse_args(argv)
+    launch(args.files)
+
+
+if __name__ == '__main__':
+    main()
