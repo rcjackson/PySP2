@@ -40,7 +40,16 @@ def is_dark_background(root):
 
 
 class PlotPane(ttk.Frame):
-    """A matplotlib figure with a navigation toolbar."""
+    """
+    A matplotlib figure with a navigation toolbar.
+
+    Dragging with the left mouse button zooms to the dragged rectangle (a
+    mostly horizontal or vertical drag zooms only that axis), a right click
+    resets the view, and a click without dragging is passed to the handlers
+    registered with :meth:`on_click`. The toolbar's own zoom and pan tools
+    still work and take over while they are active.
+    """
+    DRAG_PIXELS = 5  # smaller movements are clicks, not drags
 
     def __init__(self, master):
         super().__init__(master)
@@ -49,7 +58,16 @@ class PlotPane(ttk.Frame):
         self.toolbar = NavigationToolbar2Tk(self.canvas, self,
                                             pack_toolbar=False)
         self.toolbar.pack(side='bottom', fill='x')
+        ttk.Label(self, text='Drag to zoom to a region  |  right-click to '
+                  'reset the view', style='Muted.TLabel',
+                  font=('TkDefaultFont', 10)).pack(side='bottom', anchor='w',
+                                                   padx=6)
         self.canvas.get_tk_widget().pack(side='top', fill='both', expand=True)
+        self._click_handlers = []
+        self._drag = None
+        self.canvas.mpl_connect('button_press_event', self._press)
+        self.canvas.mpl_connect('motion_notify_event', self._motion)
+        self.canvas.mpl_connect('button_release_event', self._release)
 
     def show_message(self, text):
         self.figure.clear()
@@ -57,6 +75,90 @@ class PlotPane(ttk.Frame):
         ax.text(0.5, 0.5, text, ha='center', va='center', wrap=True,
                 transform=ax.transAxes)
         ax.set_axis_off()
+        self.canvas.draw_idle()
+        self.reset_history()
+
+    def on_click(self, func):
+        """Registers ``func(event)`` for clicks that are not drags."""
+        self._click_handlers.append(func)
+
+    def reset_history(self):
+        """Makes the current view the one that Home / right-click return to
+        (call after the figure has been redrawn from scratch)."""
+        self.toolbar.update()
+        self.toolbar.push_current()
+
+    def reset_view(self):
+        self.toolbar.home()
+        self.canvas.draw_idle()
+
+    # -- drag to zoom ---------------------------------------------------------
+    @staticmethod
+    def _zoomable(ax):
+        return (ax is not None and ax.axison and ax.get_navigate()
+                and ax.get_label() != '<colorbar>')
+
+    def _press(self, event):
+        if self.toolbar.mode or event.dblclick:
+            return
+        if event.button == 3:
+            self.reset_view()
+        elif event.button == 1 and self._zoomable(event.inaxes):
+            gui = event.guiEvent
+            self._drag = {'ax': event.inaxes, 'x': event.x, 'y': event.y,
+                          'gui': (gui.x, gui.y) if gui is not None else None,
+                          'item': None}
+
+    def _motion(self, event):
+        drag = self._drag
+        if drag is None or drag['gui'] is None or event.guiEvent is None:
+            return
+        widget = self.canvas.get_tk_widget()
+        if drag['item'] is None:
+            drag['item'] = widget.create_rectangle(
+                *drag['gui'], *drag['gui'], outline='#ff8c00', width=2,
+                dash=(4, 2))
+        widget.coords(drag['item'], *drag['gui'], event.guiEvent.x,
+                      event.guiEvent.y)
+
+    def _release(self, event):
+        drag, self._drag = self._drag, None
+        if drag is None:
+            return
+        if drag['item'] is not None:
+            self.canvas.get_tk_widget().delete(drag['item'])
+        dx, dy = abs(event.x - drag['x']), abs(event.y - drag['y'])
+        if dx < self.DRAG_PIXELS and dy < self.DRAG_PIXELS:
+            for handler in self._click_handlers:
+                handler(event)
+            return
+        self.zoom_to(drag['ax'], drag['x'], drag['y'], event.x, event.y)
+
+    def zoom_to(self, ax, x0, y0, x1, y1):
+        """Zooms to the rectangle given in display (pixel) coordinates. A
+        side shorter than the drag threshold leaves that axis unchanged."""
+        box = ax.bbox
+        x0, x1 = (min(max(v, box.x0), box.x1) for v in (x0, x1))
+        y0, y1 = (min(max(v, box.y0), box.y1) for v in (y0, y1))
+        zoom_x = abs(x1 - x0) >= self.DRAG_PIXELS
+        zoom_y = abs(y1 - y0) >= self.DRAG_PIXELS
+        place = np.array(ax.get_position().bounds)
+        for other in self.figure.axes:
+            # twin axes (separate y-axes of one plot) share the position
+            if not other.get_navigate() or not np.allclose(
+                    other.get_position().bounds, place, atol=1e-6):
+                continue
+            (xa, ya), (xb, yb) = other.transData.inverted().transform(
+                [(x0, y0), (x1, y1)])
+            if zoom_x:
+                lo, hi = sorted((xa, xb))
+                other.set_xlim((hi, lo) if other.xaxis_inverted()
+                               else (lo, hi))
+            if zoom_y:
+                lo, hi = sorted((ya, yb))
+                other.set_ylim((hi, lo) if other.yaxis_inverted()
+                               else (lo, hi))
+        self.toolbar.push_current()
         self.canvas.draw_idle()
 
 
@@ -110,6 +212,7 @@ class Tab(ttk.Frame):
         try:
             self.draw()
             self.pane.canvas.draw_idle()
+            self.pane.reset_history()
         except Exception as exc:  # report in the plot area, keep GUI alive
             self.pane.show_message(str(exc))
             self.app.status(str(exc), error=True)
@@ -595,7 +698,7 @@ class PSDTab(Tab):
         ttk.Label(self.controls, text='Click the image to compare a single '
                   'time with the mean.', style='Muted.TLabel',
                   wraplength=220).pack(anchor='w')
-        self.pane.canvas.mpl_connect('button_press_event', self.on_click)
+        self.pane.on_click(self.on_click)
 
     def on_dataset_changed(self):
         self.time_index = None

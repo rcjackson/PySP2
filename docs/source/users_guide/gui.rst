@@ -112,6 +112,18 @@ can be named either in the ARM style or as the instrument writes them, for
 example ``20191216x193.sp2b``. Processed raw datasets can be written back out
 with **File > Save selected dataset as intermediate .dat...**.
 
+Zooming
+-------
+
+On every plot, drag with the left mouse button to zoom to the dragged
+rectangle. A drag that is mostly horizontal or mostly vertical zooms only that
+axis, which is handy for time series. When one plot has a y-axis for each line,
+all of the axes zoom together. Right-click to return to the full view, or use
+the toolbar's Home, Back and Forward buttons to step through your zooms. The
+toolbar's own zoom and pan tools still work and take over while they are
+selected. Changing a plot setting, such as the variable, redraws the plot at
+its full extent.
+
 Tabs
 ----
 

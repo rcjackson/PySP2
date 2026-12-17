@@ -855,3 +855,239 @@ def test_redraw_clears_errors_but_keeps_other_messages(raw):
     except Exception:
         app.destroy()
         raise
+
+
+# -- drag to zoom --------------------------------------------------------------
+def _fire(canvas, name, x, y, button=1, dblclick=False):
+    from matplotlib.backend_bases import MouseEvent
+    event = MouseEvent(name, canvas, x, y, button=button, dblclick=dblclick)
+    canvas.callbacks.process(name, event)
+
+
+def _drag(pane, ax, f0, f1, button=1):
+    """Drags between two points given as fractions of the axes box."""
+    box = ax.bbox
+    p0 = (box.x0 + f0[0] * box.width, box.y0 + f0[1] * box.height)
+    p1 = (box.x0 + f1[0] * box.width, box.y0 + f1[1] * box.height)
+    canvas = pane.canvas
+    _fire(canvas, 'button_press_event', *p0, button=button)
+    _fire(canvas, 'motion_notify_event', *p1, button=button)
+    _fire(canvas, 'button_release_event', *p1, button=button)
+    return p0, p1
+
+
+def _view(ax):
+    return np.array(ax.get_xlim() + ax.get_ylim(), float)
+
+
+def _same_view(a, b, ax, pixels=2):
+    """Views are equal to within a couple of pixels (mouse events are whole
+    pixels)."""
+    span = np.array([ax.get_xlim()[1] - ax.get_xlim()[0],
+                     ax.get_ylim()[1] - ax.get_ylim()[0]])
+    width = np.array([ax.bbox.width, ax.bbox.height])
+    tol = np.repeat(pixels * span / width, 2)
+    return bool(np.all(np.abs(np.asarray(a) - np.asarray(b)) <= tol))
+
+
+@pytest.fixture
+def zoom_app(processed):
+    tk = pytest.importorskip('tkinter')
+    from pysp2.gui.app import App
+    try:
+        app = App()
+    except tk.TclError:
+        pytest.skip('no display available')
+    app.session.add('p', processed)
+    yield app
+    app.destroy()
+
+
+def _scatter(app):
+    tab = app.tabs['Scatter / histogram']
+    tab.select_dataset('p')
+    tab.x_var.set('PkHt_ch0')
+    tab.y_var.set('PkHt_ch1')
+    tab.safe_draw()
+    tab.pane.canvas.draw()
+    return tab, tab.pane.figure.axes[0]
+
+
+def test_drag_zooms_to_the_dragged_region(zoom_app):
+    tab, ax = _scatter(zoom_app)
+    x0, x1 = ax.get_xlim()
+    y0, y1 = ax.get_ylim()
+    want = [x0 + 0.25 * (x1 - x0), x0 + 0.75 * (x1 - x0),
+            y0 + 0.25 * (y1 - y0), y0 + 0.5 * (y1 - y0)]
+    _drag(tab.pane, ax, (0.25, 0.25), (0.75, 0.5))
+    got = _view(ax)
+    span = np.array([x1 - x0, x1 - x0, y1 - y0, y1 - y0])
+    assert np.all(np.abs(got - want) < 0.01 * span)  # within ~1% (pixels)
+    assert (got[1] - got[0]) < 0.6 * (x1 - x0)
+    # dragging backwards (right-to-left, top-to-bottom) gives the same region
+    tab.safe_draw()
+    tab.pane.canvas.draw()
+    ax = tab.pane.figure.axes[0]
+    _drag(tab.pane, ax, (0.75, 0.5), (0.25, 0.25))
+    again = _view(ax)
+    assert again[0] < again[1] and again[2] < again[3]
+    assert np.all(np.abs(again - want) < 0.01 * span)
+
+
+def test_horizontal_drag_zooms_only_x(zoom_app):
+    tab, ax = _scatter(zoom_app)
+    y_before = ax.get_ylim()
+    x_before = ax.get_xlim()
+    _drag(tab.pane, ax, (0.2, 0.5), (0.6, 0.5))
+    assert ax.get_ylim() == y_before
+    assert ax.get_xlim() != x_before
+
+
+def test_click_is_not_a_zoom_and_reaches_click_handlers(zoom_app):
+    tab, ax = _scatter(zoom_app)
+    clicks = []
+    tab.pane.on_click(clicks.append)
+    before = (ax.get_xlim(), ax.get_ylim())
+    _drag(tab.pane, ax, (0.5, 0.5), (0.5, 0.5))
+    assert (ax.get_xlim(), ax.get_ylim()) == before
+    assert len(clicks) == 1 and clicks[0].inaxes is ax
+
+
+def test_right_click_and_back_restore_the_view(zoom_app):
+    tab, ax = _scatter(zoom_app)
+    original = _view(ax)
+    _drag(tab.pane, ax, (0.1, 0.1), (0.4, 0.4))
+    first_zoom = _view(ax)
+    assert not np.allclose(first_zoom, original)
+    _drag(tab.pane, ax, (0.1, 0.1), (0.5, 0.5))
+    assert not np.allclose(_view(ax), first_zoom)
+    tab.pane.toolbar.back()  # the toolbar history follows our zooms
+    assert np.allclose(_view(ax), first_zoom)
+    _fire(tab.pane.canvas, 'button_press_event', ax.bbox.x0 + 10,
+          ax.bbox.y0 + 10, button=3)
+    assert np.allclose(_view(ax), original)
+
+
+def test_redraw_starts_a_new_view_history(zoom_app):
+    tab, ax = _scatter(zoom_app)
+    _drag(tab.pane, ax, (0.1, 0.1), (0.4, 0.4))
+    tab.logx.set(False)
+    tab.safe_draw()  # e.g. a setting changed: full view again
+    tab.pane.canvas.draw()
+    ax = tab.pane.figure.axes[0]
+    full = _view(ax)
+    _drag(tab.pane, ax, (0.1, 0.1), (0.4, 0.4))
+    assert not np.allclose(_view(ax), full)
+    _fire(tab.pane.canvas, 'button_press_event', ax.bbox.x0 + 10,
+          ax.bbox.y0 + 10, button=3)
+    assert np.allclose(_view(ax), full)  # the new view, not the old zoom
+
+
+def test_drag_is_ignored_while_toolbar_tools_are_active(zoom_app):
+    tab, ax = _scatter(zoom_app)
+    before = _view(ax)
+    # a mode that the toolbar itself does not act on: ours must stay out
+    tab.pane.toolbar.mode = 'some other tool'
+    _drag(tab.pane, ax, (0.1, 0.1), (0.4, 0.4))
+    assert np.allclose(_view(ax), before) and tab.pane._drag is None
+    tab.pane.toolbar.mode = ''
+
+
+def test_toolbar_zoom_tool_still_works_without_double_zooming(zoom_app):
+    tab, ax = _scatter(zoom_app)
+    x0, x1 = ax.get_xlim()
+    tab.pane.toolbar.zoom()  # click the toolbar's magnifier
+    _drag(tab.pane, ax, (0.25, 0.25), (0.75, 0.75))
+    assert tab.pane._drag is None  # our handler stayed out of it
+    lo, hi = ax.get_xlim()
+    assert (hi - lo) == pytest.approx(0.5 * (x1 - x0), rel=0.02)
+    tab.pane.toolbar.zoom()  # tool off again
+    assert not tab.pane.toolbar.mode
+
+
+def test_drag_on_colorbar_does_not_zoom(zoom_app):
+    tab, ax = _scatter(zoom_app)
+    tab.c_var.set('PkHt_ch2')
+    tab.safe_draw()
+    tab.pane.canvas.draw()
+    ax, cbar = tab.pane.figure.axes[0], tab.pane.figure.axes[1]
+    assert cbar.get_label() == '<colorbar>'
+    before = (_view(ax), _view(cbar))
+    _drag(tab.pane, cbar, (0.5, 0.1), (0.5, 0.5))
+    assert np.allclose(_view(ax), before[0])
+    assert np.allclose(_view(cbar), before[1])
+
+
+def test_zoom_with_separate_y_axes_and_panels(zoom_app, hk):
+    app = zoom_app
+    app.session.add('hk', hk)
+    tab = app.tabs['Time series']
+    tab.selected = [('hk', 'Sample Flow LFE'), ('hk', 'YAG Power'),
+                    ('hk', 'Chamber Temp')]
+    tab.layout.set('axes')
+    tab.select_dataset('hk')
+    tab.safe_draw()
+    tab.pane.canvas.draw()
+    axes = tab.pane.figure.axes
+    assert len(axes) == 3
+    spans = [a.get_ylim()[1] - a.get_ylim()[0] for a in axes]
+    _drag(tab.pane, axes[-1], (0.2, 0.25), (0.6, 0.75))
+    for a, span in zip(axes, spans):  # every line's own axis zooms together
+        assert (a.get_ylim()[1] - a.get_ylim()[0]) == pytest.approx(
+            span / 2, rel=0.02)
+    assert len({a.get_xlim() for a in axes}) == 1
+
+    tab.layout.set('panels')
+    tab.safe_draw()
+    tab.pane.canvas.draw()
+    panels = tab.pane.figure.axes
+    y_other = panels[1].get_ylim()
+    _drag(tab.pane, panels[0], (0.2, 0.25), (0.6, 0.75))
+    assert panels[1].get_ylim() == y_other        # y is per panel...
+    assert panels[1].get_xlim() == panels[0].get_xlim()  # ...time is shared
+
+
+def test_psd_click_selects_time_but_drag_zooms(zoom_app, hk, config,
+                                               processed):
+    app = zoom_app
+    psd = model.process_size_distributions(processed, hk, config, 60)
+    name = app.session.add('psd', psd)
+    app.show_dataset(name)
+    tab = app.tabs['Size distributions']
+    tab.pane.canvas.draw()
+    top = tab.axes[0]
+    assert tab.time_index is None
+    _drag(tab.pane, top, (0.5, 0.5), (0.5, 0.5))   # a click
+    assert tab.time_index is not None
+    picked = tab.time_index
+    tab.pane.canvas.draw()
+    top = tab.axes[0]
+    xlim = top.get_xlim()
+    _drag(tab.pane, top, (0.1, 0.1), (0.3, 0.6))   # a drag
+    assert tab.time_index == picked
+    assert top.get_xlim() != xlim
+
+
+def test_rubber_band_shows_during_drag_and_is_removed(zoom_app):
+    from types import SimpleNamespace
+    from matplotlib.backend_bases import MouseEvent
+    tab, ax = _scatter(zoom_app)
+    canvas, widget = tab.pane.canvas, tab.pane.canvas.get_tk_widget()
+    box = ax.bbox
+    before = set(widget.find_all())
+
+    def send(name, fx, fy):
+        gui = SimpleNamespace(x=int(100 + 200 * fx), y=int(100 + 100 * fy))
+        event = MouseEvent(name, canvas, box.x0 + fx * box.width,
+                           box.y0 + fy * box.height, button=1, guiEvent=gui)
+        canvas.callbacks.process(name, event)
+    send('button_press_event', 0.2, 0.2)
+    send('motion_notify_event', 0.5, 0.5)
+    send('motion_notify_event', 0.7, 0.6)
+    added = set(widget.find_all()) - before
+    assert len(added) == 1  # one outline, moved rather than re-created
+    item = added.pop()
+    assert widget.type(item) == 'rectangle'
+    assert [int(c) for c in widget.coords(item)] == [140, 120, 240, 160]
+    send('button_release_event', 0.7, 0.6)
+    assert set(widget.find_all()) == before
