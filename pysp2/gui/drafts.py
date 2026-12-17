@@ -109,7 +109,8 @@ def restore(fig, state):
             ax.set_ylim(entry['ylim'])
 
 
-def save_draft(path, tab, settings, fig, datasets, sources=None):
+def save_draft(path, tab, settings, fig, datasets, sources=None,
+               colour=None):
     """
     Writes a draft figure.
 
@@ -127,6 +128,8 @@ def save_draft(path, tab, settings, fig, datasets, sources=None):
         ``{dataset name: recipe}`` with which the datasets can be recreated
         (file paths and processing steps), so that loading the draft can open
         them automatically.
+    colour : dict or None
+        The colour map, scale, limits and label settings of the plot.
     """
     import datetime
     import pysp2
@@ -137,6 +140,7 @@ def save_draft(path, tab, settings, fig, datasets, sources=None):
              'tab': tab, 'datasets': list(datasets),
              'sources': {k: v for k, v in (sources or {}).items()
                          if v is not None},
+             'colour': dict(colour or {}),
              'settings': settings, 'figure': capture(fig)}
     with open(path, 'w') as f:
         json.dump(draft, f, indent=2, default=_json_default)
@@ -172,6 +176,8 @@ def load_draft(path):
     if not isinstance(draft.get('sources', {}), dict):
         raise ValueError("'%s' is damaged: 'sources' is not a table." % name)
     draft.setdefault('sources', {})
+    if not isinstance(draft.setdefault('colour', {}), dict):
+        raise ValueError("'%s' is damaged: 'colour' is not a table." % name)
     for key in ('tab', 'datasets', 'settings', 'figure'):
         if key not in draft:
             raise ValueError("'%s' is incomplete: it has no '%s'." % (

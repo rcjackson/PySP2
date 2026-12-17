@@ -8,7 +8,7 @@ import xarray as xr
 from matplotlib.figure import Figure
 
 import pysp2
-from pysp2.gui import drafts, model, plots
+from pysp2.gui import colours, drafts, model, plots
 
 matplotlib.use("Agg")
 
@@ -1539,7 +1539,7 @@ def test_draft_reopens_files_processing_and_distributions(real_app,
     app.cmd_process()
     _pump(app, lambda: len(app.session.datasets) == 3 and not app.busy)
     proc = raw_name + ' (processed)'
-    app._psd_dialog = lambda parts, hks: (proc, hk_name, 60)
+    app._psd_dialog = lambda hks: ([proc], hk_name, 60)
     app.cmd_psd()
     _pump(app, lambda: len(app.session.datasets) == 4 and not app.busy)
     psd = proc + ' (size distributions)'
@@ -1653,3 +1653,461 @@ def test_old_drafts_without_sources_still_load_the_old_way(real_app,
     app.session.remove('hk')
     with pytest.raises(ValueError, match='does not say how'):
         app.load_draft(path)
+
+
+# -- size distributions from several particle datasets -------------------------
+@pytest.fixture(scope="module")
+def two_halves(raw, config, tmp_path_factory):
+    """Two intermediate .dat files that together hold 1500 particles."""
+    folder = tmp_path_factory.mktemp('halves')
+    fitted_all = model.fit_waveforms(raw.isel(event_index=slice(0, 1500)),
+                                     config)
+    paths = []
+    for n, part in enumerate((slice(0, 750), slice(750, 1500))):
+        path = str(folder / ('half%d.dat' % n))
+        model.save_dat(fitted_all.isel(event_index=part), path)
+        paths.append(path)
+    return fitted_all, paths
+
+
+def test_combine_particles_joins_in_time_order(two_halves):
+    _, (a, b) = two_halves
+    da, db = model.load_dat(a, 'particle'), model.load_dat(b, 'particle')
+    joined = model.combine_particles([db, da])  # given out of order
+    assert joined.sizes['index'] == 1500 and model.has_sizes(joined)
+    times = joined['DateTimeWaveUTC'].values
+    assert (np.diff(times) >= 0).all()
+    assert model.combine_particles([da]) is da
+    with pytest.raises(ValueError, match='No particle datasets'):
+        model.combine_particles([])
+
+
+def test_combine_mixes_processed_waveforms_and_dat_files(two_halves, config):
+    fitted, (a, b) = two_halves
+    first = model.calibrate_particles(fitted.isel(event_index=slice(0, 750)))
+    second = model.load_dat(b, 'particle')  # still intermediate
+    assert 'event_index' in first.dims and 'index' in second.dims
+    joined = model.combine_particles([second, first])
+    assert joined.sizes['index'] == 1500 and model.has_sizes(joined)
+
+
+def test_distributions_from_several_dat_files_match_the_whole(two_halves, hk,
+                                                              config,
+                                                              cal_file):
+    fitted, (a, b) = two_halves
+    cal, _ = model.load_calibration(cal_file)
+    parts = [model.load_dat(p, 'particle') for p in (b, a)]
+    several = model.process_size_distributions(parts, hk, config, 60, cal)
+    whole = model.process_size_distributions(
+        model.calibrate_particles(fitted, cal), hk, config, 60, cal)
+    for var in ('NumConcIncan', 'NumConcScat', 'ScatNumEnsemble'):
+        np.testing.assert_allclose(several[var], whole[var], rtol=1e-6)
+    only_one = model.process_size_distributions(parts[1], hk, config, 60, cal)
+    assert np.nansum(only_one['NumConcScat']) < np.nansum(
+        several['NumConcScat'])  # the second file really adds particles
+
+
+def test_recipe_for_several_particle_datasets(two_halves, config):
+    _, (a, b) = two_halves
+    ra, rb = (model.recipe_open_dat([p], 'particle') for p in (a, b))
+    rhk = model.recipe_open(pysp2.testing.EXAMPLE_HK)
+    ini = pysp2.testing.EXAMPLE_INI
+    recipe = model.recipe_psd([ra, rb], rhk, ini, None, 60)
+    assert recipe['particles'] == [ra, rb]
+    assert set(model.recipe_paths(recipe)) == {
+        os.path.abspath(a), os.path.abspath(b),
+        os.path.abspath(pysp2.testing.EXAMPLE_HK), os.path.abspath(ini)}
+    assert model.recipe_psd([ra], rhk, ini, None, 60)['particles'] == ra
+    assert model.recipe_psd([ra, None], rhk, ini, None, 60) is None
+    rebuilt = model.rebuild(recipe)
+    direct = model.process_size_distributions(
+        [model.load_dat(p, 'particle') for p in (a, b)],
+        pysp2.io.read_hk_file(pysp2.testing.EXAMPLE_HK), config, 60)
+    np.testing.assert_allclose(rebuilt['NumConcIncan'],
+                               direct['NumConcIncan'])
+
+
+def test_psd_dialog_selects_several_and_adds_files(real_app, two_halves,
+                                                   tmp_path):
+    from pysp2.gui.app import PSDDialog
+    app = real_app
+    fitted, (a, b) = two_halves
+    app.session.add('processed', model.calibrate_particles(
+        fitted.isel(event_index=slice(0, 100))))
+    dialog = PSDDialog(app, ['hk'], preselect=['processed'])
+    assert str(dialog.listbox.cget('selectmode')) == 'extended'
+    assert dialog.selected() == ['processed']
+
+    # files are added from disk, opened as datasets, and selected as well
+    conc = tmp_path / 'c.dat'
+    conc.write_text(CONC_DAT)
+    errors = dialog.add_paths([a, b, str(conc), str(tmp_path / 'no.dat')])
+    assert len(errors) == 2
+    assert 'not a particle .dat' in errors[0]
+    assert dialog.selected() == ['processed', 'half0.dat', 'half1.dat']
+    assert app.session.source_of('half0.dat')['op'] == 'open_dat'
+    assert dialog.count.cget('text').startswith('3 of 3')
+
+    dialog.listbox.selection_clear(0, 'end')
+    dialog.listbox.selection_set(1, 2)
+    dialog._count()
+    dialog.interval.set(120)
+    dialog.ok()
+    assert dialog.result == (['half0.dat', 'half1.dat'], 'hk', 120)
+
+
+def test_psd_dialog_select_all_and_cancel(real_app, two_halves):
+    from pysp2.gui.app import PSDDialog
+    app = real_app
+    _, (a, b) = two_halves
+    dialog = PSDDialog(app, ['hk'])
+    assert dialog.candidates == []  # nothing loaded yet
+    assert dialog.add_paths([a, b]) == []
+    dialog.select_all()
+    assert dialog.selected() == ['half0.dat', 'half1.dat']
+    dialog.destroy()
+    assert dialog.result is None
+
+
+def test_cmd_psd_with_several_particle_datasets(real_app, two_halves,
+                                                hk, config):
+    app = real_app
+    _, (a, b) = two_halves
+    app.session.add('hk', hk, model.recipe_open(pysp2.testing.EXAMPLE_HK))
+    app.session.set_config(config, pysp2.testing.EXAMPLE_INI)
+    for n, p in (('half0.dat', a), ('half1.dat', b)):
+        app.session.add(n, model.load_dat(p, 'particle'),
+                        model.recipe_open_dat([p], 'particle'))
+    app._psd_dialog = lambda hks: (['half0.dat', 'half1.dat'], 'hk', 60)
+    app.cmd_psd()
+    name = 'half0.dat +1 more (size distributions)'
+    _pump(app, lambda: name in app.session.datasets and not app.busy)
+    recipe = app.session.source_of(name)
+    assert recipe['op'] == 'psd' and len(recipe['particles']) == 2
+    assert app.session.get(name).attrs['calibration']
+
+
+# -- colour map, scale, limits and label (right-click menu) --------------------
+def _colour_fig(processed, color='PkHt_ch2'):
+    fig = Figure(layout='constrained')
+    plots.plot_scatter(fig, processed, 'PkHt_ch0', 'PkHt_ch1', color=color)
+    return fig
+
+
+def test_colours_find_and_describe_mappables(processed, hk, config):
+    fig = _colour_fig(processed)
+    (m,) = colours.mappables(fig)
+    assert m.colorbar.ax is fig.axes[1]
+    now = colours.current(m)
+    assert now['cmap'] == 'viridis' and now['scale'] == 'linear'
+    assert now['vmin'] < now['vmax']
+    plain = Figure()
+    plots.plot_scatter(plain, processed, 'PkHt_ch0', 'PkHt_ch1')
+    assert colours.mappables(plain) == []  # nothing is colour mapped
+    psd = model.process_size_distributions(processed, hk, config, 60)
+    fig = Figure(layout='constrained')
+    plots.plot_psd(fig, psd, 'ScatNumEnsemble')
+    (mesh,) = colours.mappables(fig)
+    assert colours.current(mesh)['scale'] == 'log'
+    fig = Figure(layout='constrained')
+    plots.plot_scatter(fig, processed, 'PkHt_ch0', 'PkHt_ch1',
+                       mode='hist2d')
+    assert len(colours.mappables(fig)) == 1
+
+
+def test_colours_apply_map_scale_limits_and_label(processed):
+    fig = _colour_fig(processed)
+    (m,) = colours.mappables(fig)
+    lo, hi = colours.current(m)['vmin'], colours.current(m)['vmax']
+    colours.apply(fig, {'cmap': 'plasma_r'})
+    assert m.get_cmap().name == 'plasma_r' and m.norm.vmin == lo
+    colours.apply(fig, {'cmap': 'plasma_r', 'vmin': 10, 'vmax': 5000})
+    assert (m.norm.vmin, m.norm.vmax) == (10, 5000)
+    assert m.colorbar.ax.get_ylim() == pytest.approx((10, 5000))
+    colours.apply(fig, {'scale': 'log', 'vmin': 10, 'vmax': 5000})
+    from matplotlib.colors import LogNorm
+    assert isinstance(m.norm, LogNorm)
+    colours.apply(fig, {'scale': 'linear'})
+    assert not isinstance(m.norm, LogNorm)
+    # limits keep a log scale that is already there
+    colours.apply(fig, {'scale': 'log'})
+    colours.apply(fig, {'vmin': 20, 'vmax': 4000})
+    assert isinstance(m.norm, LogNorm) and m.norm.vmin == 20
+    colours.apply(fig, {'label': 'Third channel [counts]'})
+    assert m.colorbar.ax.get_ylabel() == 'Third channel [counts]'
+    colours.apply(fig, {'label': ''})
+    assert m.colorbar.ax.get_ylabel() == ''
+    fig.savefig(os.devnull, format='png')  # still draws
+
+
+def test_colours_log_scale_needs_positive_data_and_sane_limits():
+    fig = Figure()
+    ax = fig.add_subplot(111)
+    sc = ax.scatter([1, 2, 3], [1, 2, 3], c=[-3.0, -2.0, -1.0])
+    fig.colorbar(sc, ax=ax)
+    with pytest.raises(ValueError, match='positive'):
+        colours.apply(fig, {'scale': 'log'})
+    with pytest.raises(ValueError, match='below'):
+        colours.apply(fig, {'vmin': 5, 'vmax': 1})
+    assert colours.toggle_reversed('viridis') == 'viridis_r'
+    assert colours.toggle_reversed('viridis_r') == 'viridis'
+
+
+def _menu_entries(menu):
+    out = {}
+    for i in range(menu.index('end') + 1):
+        if menu.type(i) not in ('separator', 'tearoff'):
+            out[menu.entrycget(i, 'label')] = i
+    return out
+
+
+def _submenu(menu, label):
+    return menu.nametowidget(menu.entrycget(_menu_entries(menu)[label],
+                                            'menu'))
+
+
+def test_colour_menu_changes_map_and_scale(zoom_app):
+    tab, _ = _scatter(zoom_app)
+    tab.c_var.set('PkHt_ch2')
+    tab.safe_draw()
+    pane = tab.pane
+    (m,) = colours.mappables(pane.figure)
+    menu = pane.build_colour_menu(m)
+    assert list(_menu_entries(menu)) == [
+        'Colour map', 'Colour scale', 'Set colour limits...',
+        'Edit colourbar label...', 'Reset colour settings', 'Reset view']
+    cmaps = _submenu(menu, 'Colour map')
+    entries = _menu_entries(cmaps)
+    assert set(colours.CMAPS) <= set(entries)
+    cmaps.invoke(entries['plasma'])
+    assert m.get_cmap().name == 'plasma' and pane.colour_prefs['cmap'] == \
+        'plasma'
+    # 'Reverse' (a checkbutton) flips it, and keeps the chosen map
+    last = cmaps.index('end')
+    cmaps.invoke(last)
+    assert m.get_cmap().name == 'plasma_r'
+    scales = _submenu(menu, 'Colour scale')
+    scales.invoke(1)  # Logarithmic
+    from matplotlib.colors import LogNorm
+    assert isinstance(m.norm, LogNorm) and pane.colour_prefs['scale'] == 'log'
+    scales.invoke(0)
+    assert not isinstance(m.norm, LogNorm)
+    # the menu reflects what is set the next time it opens
+    again = pane.build_colour_menu(m)
+    assert _submenu(again, 'Colour map').index('end') == last
+
+
+def test_colour_settings_survive_redraws_but_limits_follow_the_data(
+        zoom_app):
+    tab, _ = _scatter(zoom_app)
+    tab.c_var.set('PkHt_ch2')
+    tab.safe_draw()
+    pane = tab.pane
+    pane.set_colour_pref(cmap='magma', scale='log', vmin=50, vmax=9000,
+                         label='Mine')
+    tab.logx.set(True)
+    tab.safe_draw()  # same data: everything is kept
+    (m,) = colours.mappables(pane.figure)
+    assert m.get_cmap().name == 'magma' and m.norm.vmin == 50
+    assert m.colorbar.ax.get_ylabel() == 'Mine'
+    tab.c_var.set('PkHt_ch1')  # different data: map/scale stay, rest goes
+    tab.safe_draw()
+    (m,) = colours.mappables(pane.figure)
+    assert m.get_cmap().name == 'magma'
+    assert set(pane.colour_prefs) == {'cmap', 'scale'}
+    assert m.norm.vmin != 50
+    # 'Reset colour settings' goes back to the automatic ones
+    pane.reset_colour_settings()
+    (m,) = colours.mappables(pane.figure)
+    assert pane.colour_prefs == {} and m.get_cmap().name == 'viridis'
+
+
+def test_log_scale_without_positive_values_is_reported_not_kept(zoom_app):
+    tab, _ = _scatter(zoom_app)
+    ds = zoom_app.session.get('p').copy()
+    ds['Neg'] = -np.abs(ds['PkHt_ch2']) - 1
+    zoom_app.session.add('neg', ds)
+    tab.select_dataset('neg')
+    tab.c_var.set('Neg')
+    tab.safe_draw()
+    (m,) = colours.mappables(tab.pane.figure)
+    tab.pane.set_colour_pref(scale='log')
+    assert 'positive' in zoom_app.status_label['text']
+    assert 'scale' not in tab.pane.colour_prefs  # not kept
+    assert len(colours.mappables(tab.pane.figure)) == 1  # plot still there
+
+
+def test_colourbar_label_edit_and_label_editor_persist(zoom_app, monkeypatch):
+    from tkinter import simpledialog
+    tab, _ = _scatter(zoom_app)
+    tab.c_var.set('PkHt_ch2')
+    tab.safe_draw()
+    pane = tab.pane
+    (m,) = colours.mappables(pane.figure)
+    monkeypatch.setattr(simpledialog, 'askstring',
+                        lambda *a, **k: 'Low-gain peak [counts]')
+    pane.edit_colour_label(m)
+    assert m.colorbar.ax.get_ylabel() == 'Low-gain peak [counts]'
+    tab.safe_draw()
+    assert colours.mappables(pane.figure)[0].colorbar.ax.get_ylabel() == \
+        'Low-gain peak [counts]'
+    monkeypatch.setattr(simpledialog, 'askstring', lambda *a, **k: None)
+    pane.edit_colour_label(m)  # cancelled: unchanged
+    assert pane.colour_prefs['label'] == 'Low-gain peak [counts]'
+    # editing the colour bar in the titles/labels dialog also persists
+    from pysp2.gui.app import LabelEditor
+    editor = LabelEditor(tab, pane, tab.safe_draw)
+    editor.vars[(1, 'ylabel')].set('From the dialog')
+    editor.ok()
+    tab.safe_draw()
+    assert colours.mappables(pane.figure)[0].colorbar.ax.get_ylabel() == \
+        'From the dialog'
+
+
+def test_limits_dialog_and_auto_limits(zoom_app, monkeypatch):
+    from pysp2.gui import app as app_module
+    tab, _ = _scatter(zoom_app)
+    tab.c_var.set('PkHt_ch2')
+    tab.safe_draw()
+    pane = tab.pane
+    (m,) = colours.mappables(pane.figure)
+    dialog = app_module.LimitsDialog(pane, None, None, (0, 1))
+    dialog.vmin.set('abc')
+    dialog.result = 'untouched'
+    import tkinter.messagebox as mb
+    monkeypatch.setattr(mb, 'showerror', lambda *a, **k: None)
+    dialog.ok()
+    assert dialog.result == 'untouched'  # not a number: dialog stays open
+    dialog.vmin.set('20')
+    dialog.vmax.set('5')
+    dialog.ok()
+    assert dialog.result == 'untouched'  # minimum above maximum
+    dialog.vmax.set('5000')
+    dialog.ok()
+    assert dialog.result == (20.0, 5000.0)
+    d2 = app_module.LimitsDialog(pane, 20, None, (0, 1))
+    assert d2.vmin.get() == '20' and d2.vmax.get() == ''
+    d2.vmin.set('')
+    d2.ok()
+    assert d2.result == (None, None)
+
+    class Fake:
+        def __init__(self, result):
+            self.result = result
+    pane.wait_window = lambda w: None
+    monkeypatch.setattr(app_module, 'LimitsDialog',
+                        lambda *a, **k: Fake((20.0, 5000.0)))
+    pane.edit_colour_limits(m)
+    assert (m.norm.vmin, m.norm.vmax) == (20, 5000)
+    monkeypatch.setattr(app_module, 'LimitsDialog',
+                        lambda *a, **k: Fake((None, None)))
+    pane.edit_colour_limits(m)  # both empty: back to automatic limits
+    (m,) = colours.mappables(pane.figure)
+    assert 'vmin' not in pane.colour_prefs and m.norm.vmin != 20
+    monkeypatch.setattr(app_module, 'LimitsDialog',
+                        lambda *a, **k: Fake(None))
+    pane.edit_colour_limits(m)  # cancelled
+    assert 'vmin' not in pane.colour_prefs
+
+
+def test_right_click_opens_colour_menu_on_colourbar_and_data_only(zoom_app):
+    tab, ax = _scatter(zoom_app)  # no colour mapping: right-click resets
+    pane = tab.pane
+    opened = []
+    pane.show_colour_menu = lambda m, x=None, y=None: opened.append(m)
+    _drag(pane, ax, (0.1, 0.1), (0.4, 0.4))
+    zoomed = _view(ax)
+    _fire(pane.canvas, 'button_press_event', ax.bbox.x0 + 10,
+          ax.bbox.y0 + 10, button=3)
+    assert opened == [] and not np.allclose(_view(ax), zoomed)
+
+    tab.c_var.set('PkHt_ch2')
+    tab.safe_draw()
+    pane.canvas.draw()
+    ax, cbar = pane.figure.axes
+    (m,) = colours.mappables(pane.figure)
+    _fire(pane.canvas, 'button_press_event', cbar.bbox.x0 + 3,
+          cbar.bbox.y0 + 30, button=3)
+    assert opened == [m]  # on the colour bar
+    # on a data point: find one and click exactly on it
+    xy = ax.transData.transform(m.get_offsets()[0])
+    _fire(pane.canvas, 'button_press_event', xy[0], xy[1], button=3)
+    assert opened == [m, m]
+    # in the emptiest spot of the plot the view is reset instead
+    pts = ax.transData.transform(m.get_offsets())
+    box = ax.bbox
+    grid = np.array([(x, y) for x in np.linspace(box.x0 + 3, box.x1 - 3, 60)
+                     for y in np.linspace(box.y0 + 3, box.y1 - 3, 40)])
+    gaps = [np.hypot(*(pts - g).T).min() for g in grid]
+    spot = grid[int(np.argmax(gaps))]
+    assert max(gaps) > 10, 'no empty spot found to test with'
+    _fire(pane.canvas, 'button_press_event', *spot, button=3)
+    assert opened == [m, m]  # no new menu
+
+
+def test_size_distribution_right_click_and_checkbox_stay_in_sync(
+        zoom_app, hk, config, processed):
+    app = zoom_app
+    name = app.session.add('psd', model.process_size_distributions(
+        processed, hk, config, 60))
+    app.show_dataset(name)
+    tab = app.tabs['Size distributions']
+    pane = tab.pane
+    pane.canvas.draw()
+    opened = []
+    pane.show_colour_menu = lambda m, x=None, y=None: opened.append(m)
+    top = tab.axes[0]
+    _fire(pane.canvas, 'button_press_event', top.bbox.x0 + 40,
+          top.bbox.y0 + 40, button=3)  # anywhere on the image
+    assert len(opened) == 1
+    assert tab.logc.get()
+    pane.set_colour_pref(scale='linear')
+    tab.safe_draw()
+    assert not tab.logc.get()  # the checkbox follows the menu choice
+    (m,) = colours.mappables(pane.figure)
+    from matplotlib.colors import LogNorm
+    assert not isinstance(m.norm, LogNorm)
+    tab.logc.set(True)
+    tab._colour_scale_checkbox()  # the checkbox wins when used afterwards
+    (m,) = colours.mappables(pane.figure)
+    assert isinstance(m.norm, LogNorm) and 'scale' not in pane.colour_prefs
+    # a cmap chosen from the menu survives choosing a time (a redraw)
+    pane.set_colour_pref(cmap='cividis')
+    tab.time_index = None
+    pane.canvas.draw()
+    top = tab.axes[0]
+    pane.show_colour_menu = lambda *a, **k: None
+    _drag(pane, top, (0.5, 0.5), (0.5, 0.5))  # a click: selects a time
+    assert tab.time_index is not None
+    assert colours.mappables(pane.figure)[0].get_cmap().name == 'cividis'
+
+
+def test_draft_keeps_colour_settings(zoom_app, tmp_path):
+    app = zoom_app
+    tab = app.tabs['Scatter / histogram']
+    tab.select_dataset('p')
+    tab.c_var.set('PkHt_ch2')
+    tab.safe_draw()
+    tab.pane.set_colour_pref(cmap='turbo_r', scale='log', vmin=30, vmax=8000,
+                             label='Saved label')
+    app.notebook.select(tab)
+    path = str(tmp_path / 'colour.json')
+    app.save_draft(path)
+    assert drafts.load_draft(path)['colour']['cmap'] == 'turbo_r'
+    tab.pane.reset_colour_settings()
+    tab.c_var.set('(none)')
+    tab.safe_draw()
+    app.load_draft(path)
+    (m,) = colours.mappables(tab.pane.figure)
+    from matplotlib.colors import LogNorm
+    assert m.get_cmap().name == 'turbo_r' and isinstance(m.norm, LogNorm)
+    assert (m.norm.vmin, m.norm.vmax) == (30, 8000)
+    assert m.colorbar.ax.get_ylabel() == 'Saved label'
+    assert tab.pane.colour_prefs['scale'] == 'log'
+    # drafts saved before colour settings existed still load
+    import json as _json
+    draft = _json.load(open(path))
+    del draft['colour']
+    _json.dump(draft, open(path, 'w'))
+    app.load_draft(path)
+    assert colours.mappables(tab.pane.figure)[0].get_cmap().name == 'viridis'

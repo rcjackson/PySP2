@@ -106,8 +106,12 @@ There are three ways to get calibrated sizes and masses:
 
 **Analysis > Compute size distributions...** works on processed particles or
 directly on an intermediate ``.dat`` dataset, which is calibrated
-automatically with the active calibration. It also needs a housekeeping
-(``.hk``) dataset and the probe configuration (``.ini``). Raw ``.sp2b`` files
+automatically with the active calibration. In the dialog you can select
+several particle datasets (Shift/Ctrl-click); they are joined in time, and
+processed waveforms and ``.dat`` files can be mixed. **Add .dat files...** in
+the dialog opens more intermediate particle files straight from disk and
+selects them. The dialog also asks for a housekeeping (``.hk``) dataset, and
+the probe configuration (``.ini``) is needed. Raw ``.sp2b`` files
 can be named either in the ARM style or as the instrument writes them, for
 example ``20191216x193.sp2b``. Processed raw datasets can be written back out
 with **File > Save selected dataset as intermediate .dat...**.
@@ -118,11 +122,35 @@ Zooming
 On every plot, drag with the left mouse button to zoom to the dragged
 rectangle. A drag that is mostly horizontal or mostly vertical zooms only that
 axis, which is handy for time series. When one plot has a y-axis for each line,
-all of the axes zoom together. Right-click to return to the full view, or use
-the toolbar's Home, Back and Forward buttons to step through your zooms. The
+all of the axes zoom together. Right-click on an empty part of a plot to return
+to the full view, or use the toolbar's Home, Back and Forward buttons to step
+through your zooms. (Right-clicking a colour bar or coloured data opens the
+colour menu described below; its last entry is also "Reset view".) The
 toolbar's own zoom and pan tools still work and take over while they are
 selected. Changing a plot setting, such as the variable, redraws the plot at
 its full extent.
+
+Colour maps, colour scales and colour bars
+------------------------------------------
+
+Right-click a colour bar, or the coloured data itself (the size distribution
+image, a 2-D histogram, or the points of a scatter plot that is coloured by a
+variable), to open a menu with:
+
+* **Colour map**, with a choice of maps and a **Reverse** option,
+* **Colour scale**, linear or logarithmic,
+* **Set colour limits...**, a minimum and maximum (leave a box empty for
+  automatic),
+* **Edit colourbar label...**,
+* **Reset colour settings**, and **Reset view**.
+
+The settings are kept when the plot is redrawn, for example when you click a
+time on the size distribution image. The colour map and scale stay when you
+switch to other data, while the limits and the label belong to the data you set
+them for and go back to automatic. On the Size distributions tab the "Log
+colour scale" checkbox and the menu change the same setting. A logarithmic
+scale needs positive values; if there are none you are told and the scale is
+left as it was. Colour settings are saved in draft figures.
 
 Editing and saving figures
 --------------------------

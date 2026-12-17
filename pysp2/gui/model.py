@@ -508,16 +508,59 @@ def process_waveforms(ds, config, globals_=None, dat_path=None,
     return calibrate_particles(fitted, globals_)
 
 
-def process_size_distributions(particle_ds, hk_ds, config, avg_interval=60,
-                               globals_=None):
+def combine_particles(datasets, globals_=None, report=None):
     """
-    Computes time-averaged size distributions. If ``particle_ds`` is still an
-    intermediate dataset (peak statistics only, as in a .dat file) the
-    diameters and masses are calculated first with ``globals_``.
+    Joins several particle datasets (processed waveforms and/or intermediate
+    .dat files) into one, in time order. Intermediate datasets get their
+    sizes and masses calculated first with ``globals_``. Only the variables
+    that all of the datasets have are kept.
+    """
+    from ..util import DMTGlobals
+    datasets = list(datasets)
+    if not datasets:
+        raise ValueError('No particle datasets to combine.')
+    cal = globals_ if globals_ is not None else DMTGlobals()
+    if len(datasets) == 1:
+        return datasets[0]
+    prepared = []
+    for i, ds in enumerate(datasets, 1):
+        if not has_sizes(ds):
+            _say(report, 'Calculating sizes and masses of particle dataset '
+                         '%d of %d...' % (i, len(datasets)))
+            ds = calibrate_particles(ds, cal)
+        ds = ds.drop_dims('columns', errors='ignore')
+        if 'event_index' in ds.dims:
+            ds = ds.rename({'event_index': 'index'})
+        # .dat files number their particles with an 'index' coordinate and
+        # waveform datasets do not; the numbers mean nothing once joined
+        ds = ds.drop_vars('index', errors='ignore')
+        if 'DateTimeWaveUTC' not in ds.variables:
+            raise ValueError('A particle dataset has no particle times '
+                             '(DateTimeWaveUTC).')
+        prepared.append(ds)
+    common = [v for v in prepared[0].data_vars
+              if all(v in d.data_vars for d in prepared)]
+    _say(report, 'Joining %d particle datasets in time order...' %
+         len(prepared))
+    out = xr.concat([d[common] for d in prepared], dim='index',
+                    combine_attrs='drop_conflicts')
+    return out.sortby('DateTimeWaveUTC')
+
+
+def process_size_distributions(particle_ds, hk_ds, config, avg_interval=60,
+                               globals_=None, report=None):
+    """
+    Computes time-averaged size distributions. ``particle_ds`` is a dataset
+    or a list of datasets that are joined in time (see
+    :func:`combine_particles`). If it is still an intermediate dataset (peak
+    statistics only, as in a .dat file) the diameters and masses are
+    calculated first with ``globals_``.
     """
     import pysp2
     from ..util import DMTGlobals
     cal = globals_ if globals_ is not None else DMTGlobals()
+    if isinstance(particle_ds, (list, tuple)):
+        particle_ds = combine_particles(particle_ds, cal, report)
     if not has_sizes(particle_ds):
         particle_ds = calibrate_particles(particle_ds, cal)
     with warnings.catch_warnings():
@@ -951,6 +994,11 @@ def recipe_calibrate(source, calibration_path):
 
 
 def recipe_psd(particles, hk, config_path, calibration_path, interval):
+    """``particles`` is one recipe or a list of recipes (joined in time)."""
+    if isinstance(particles, (list, tuple)):
+        if any(r is None for r in particles) or not particles:
+            return None
+        particles = particles[0] if len(particles) == 1 else list(particles)
     if particles is None or hk is None:
         return None
     return {'op': 'psd', 'particles': particles, 'hk': hk,
@@ -992,7 +1040,9 @@ def recipe_paths(recipe):
     paths += recipe.get('paths', [])
     for key in ('input', 'particles', 'hk'):
         if key in recipe:
-            paths += recipe_paths(recipe[key])
+            inner = recipe[key]
+            for r in (inner if isinstance(inner, list) else [inner]):
+                paths += recipe_paths(r)
     return paths
 
 
@@ -1078,10 +1128,14 @@ def rebuild(recipe, resolve=None, have=None, report=None):
         _say(report, 'Calculating particle sizes and masses...')
         ds = calibrate_particles(sub('input'), calibration())
     elif op == 'psd':
-        parts, hk = sub('particles'), sub('hk')
+        wanted = recipe['particles']
+        parts = ([rebuild(r, resolve, have, report) for r in wanted]
+                 if isinstance(wanted, list) else sub('particles'))
+        hk = sub('hk')
         _say(report, 'Computing size distributions...')
-        ds = process_size_distributions(parts, hk, config(), recipe['interval'],
-                                        calibration())
+        ds = process_size_distributions(parts, hk, config(),
+                                        recipe['interval'], calibration(),
+                                        report)
     elif op == 'batch':
         ds = run_batch([need(p) for p in recipe['paths']], config(),
                        calibration(), None, report)

@@ -7,7 +7,7 @@ import queue
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import numpy as np
 from matplotlib import dates as mdates
@@ -15,7 +15,7 @@ from matplotlib.backends.backend_tkagg import (FigureCanvasTkAgg,
                                                NavigationToolbar2Tk)
 from matplotlib.figure import Figure
 
-from . import drafts, model, plots
+from . import colours, drafts, model, plots
 
 NONE = '(none)'
 
@@ -66,6 +66,9 @@ class PlotPane(ttk.Frame):
         self.canvas.get_tk_widget().pack(side='top', fill='both', expand=True)
         self._click_handlers = []
         self._drag = None
+        self.colour_prefs = {}   # see colours.py; kept across redraws
+        self.redraw = None       # set by the tab: redraws the plot afresh
+        self._menu_vars = []
         self.canvas.mpl_connect('button_press_event', self._press)
         self.canvas.mpl_connect('motion_notify_event', self._motion)
         self.canvas.mpl_connect('button_release_event', self._release)
@@ -99,6 +102,106 @@ class PlotPane(ttk.Frame):
         self.toolbar.home()
         self.canvas.draw_idle()
 
+    # -- colour menu (right-click on a colour bar or coloured data) -----------
+    def show_colour_menu(self, mappable, x_root=None, y_root=None):
+        menu = self.build_colour_menu(mappable)
+        if x_root is not None:
+            try:
+                menu.tk_popup(x_root, y_root)
+            finally:
+                menu.grab_release()
+        return menu
+
+    def set_colour_pref(self, **changes):
+        """Changes colour preferences (None removes one) and applies them."""
+        for key, value in changes.items():
+            if value is None:
+                self.colour_prefs.pop(key, None)
+            else:
+                self.colour_prefs[key] = value
+        try:
+            colours.apply(self.figure, self.colour_prefs)
+        except ValueError as exc:
+            for key in changes:
+                self.colour_prefs.pop(key, None)
+            if self.redraw:
+                self.redraw()
+            self.status_hook(str(exc))
+            return
+        self.canvas.draw_idle()
+
+    status_hook = staticmethod(lambda text: None)  # set by the tab
+
+    def build_colour_menu(self, mappable):
+        now = colours.current(mappable)
+        menu = tk.Menu(self, tearoff=False)
+        self._menu_vars = []
+
+        cmaps = tk.Menu(menu, tearoff=False)
+        base = now['cmap'][:-2] if now['cmap'].endswith('_r') else now['cmap']
+        reverse = tk.BooleanVar(master=menu, value=now['cmap'].endswith('_r'))
+        chosen = tk.StringVar(master=menu, value=base)
+        self._menu_vars += [reverse, chosen]
+
+        def pick_cmap():
+            name = chosen.get() + ('_r' if reverse.get() else '')
+            self.set_colour_pref(cmap=name)
+        for name in colours.CMAPS:
+            cmaps.add_radiobutton(label=name, variable=chosen, value=name,
+                                  command=pick_cmap)
+        cmaps.add_separator()
+        cmaps.add_checkbutton(label='Reverse', variable=reverse,
+                              command=pick_cmap)
+        menu.add_cascade(label='Colour map', menu=cmaps)
+
+        scales = tk.Menu(menu, tearoff=False)
+        scale = tk.StringVar(master=menu, value=now['scale'])
+        self._menu_vars.append(scale)
+        for text, value in (('Linear', 'linear'), ('Logarithmic', 'log')):
+            scales.add_radiobutton(
+                label=text, variable=scale, value=value,
+                command=lambda: self.set_colour_pref(scale=scale.get()))
+        menu.add_cascade(label='Colour scale', menu=scales)
+
+        menu.add_command(label='Set colour limits...',
+                         command=lambda: self.edit_colour_limits(mappable))
+        menu.add_command(label='Edit colourbar label...',
+                         command=lambda: self.edit_colour_label(mappable))
+        menu.add_command(label='Reset colour settings',
+                         command=self.reset_colour_settings)
+        menu.add_separator()
+        menu.add_command(label='Reset view', command=self.reset_view)
+        return menu
+
+    def reset_colour_settings(self):
+        self.colour_prefs.clear()
+        if self.redraw:
+            self.redraw()
+
+    def edit_colour_label(self, mappable):
+        text = simpledialog.askstring(
+            'Colourbar label', 'Label of the colour bar:', parent=self,
+            initialvalue=mappable.colorbar.ax.get_ylabel())
+        if text is not None:
+            self.set_colour_pref(label=text)
+
+    def edit_colour_limits(self, mappable):
+        now = colours.current(mappable)
+        dialog = LimitsDialog(self, self.colour_prefs.get('vmin'),
+                              self.colour_prefs.get('vmax'),
+                              (now['vmin'], now['vmax']))
+        self.wait_window(dialog)
+        if dialog.result is None:
+            return
+        vmin, vmax = dialog.result
+        if vmin is None and vmax is None:
+            for key in ('vmin', 'vmax'):  # automatic again: redraw
+                self.colour_prefs.pop(key, None)
+            if self.redraw:
+                self.redraw()
+        else:
+            self.set_colour_pref(vmin=vmin, vmax=vmax)
+
     # -- drag to zoom ---------------------------------------------------------
     @staticmethod
     def _zoomable(ax):
@@ -109,7 +212,14 @@ class PlotPane(ttk.Frame):
         if self.toolbar.mode or event.dblclick:
             return
         if event.button == 3:
-            self.reset_view()
+            target = colours.find_target(self.figure, event)
+            if target is None:
+                self.reset_view()
+            else:
+                gui = event.guiEvent
+                self.show_colour_menu(
+                    target, None if gui is None else gui.x_root,
+                    None if gui is None else gui.y_root)
         elif event.button == 1 and self._zoomable(event.inaxes):
             gui = event.guiEvent
             self._drag = {'ax': event.inaxes, 'x': event.x, 'y': event.y,
@@ -173,6 +283,12 @@ class Tab(ttk.Frame):
     """Base class: controls on the left, plot in the middle, optional side."""
     kinds = None  # dataset kinds this tab can show (None = all)
     supports_drafts = True
+    _plot_key = None
+
+    def plot_key(self):
+        """Identifies the data being plotted: colour limits and the colour
+        bar label are forgotten when it changes."""
+        return None
 
     def __init__(self, app):
         super().__init__(app.notebook)
@@ -220,16 +336,31 @@ class Tab(ttk.Frame):
         if self.ds is None:
             self.pane.show_message('No dataset loaded.\nUse File > Open...')
             return
+        self.pane.redraw = self.safe_draw
+        self.pane.status_hook = lambda text: self.app.status(text, error=True)
+        warning = None
         try:
+            key = self.plot_key()
+            if key != self._plot_key:  # limits/label belong to the old data
+                for name in colours.LIMIT_KEYS:
+                    self.pane.colour_prefs.pop(name, None)
+                self._plot_key = key
             self.draw()
+            try:
+                colours.apply(self.pane.figure, self.pane.colour_prefs)
+            except ValueError as exc:  # e.g. log scale without positive data
+                self.pane.colour_prefs.pop('scale', None)
+                warning = str(exc)
             self.pane.canvas.draw_idle()
             self.pane.reset_history()
         except Exception as exc:  # report in the plot area, keep GUI alive
             self.pane.show_message(str(exc))
             self.app.status(str(exc), error=True)
         else:
-            # clear a stale draw error, but keep messages such as 'Done in...'
-            if self.app.status_is_error:
+            if warning:
+                self.app.status(warning, error=True)
+            elif self.app.status_is_error:
+                # clear a stale draw error, but keep 'Done in...' messages
                 self.app.status('')
 
     def draw(self):
@@ -543,6 +674,10 @@ class ScatterTab(Tab):
                 if model.classify(ds) == model.WAVEFORM else '')
         self.safe_draw()
 
+    def plot_key(self):
+        return (self.ds_var.get(), self.mode.get(), self.c_var.get(),
+                self.x_var.get(), self.y_var.get())
+
     def get_state(self):
         return {'dataset': self.ds_var.get(), 'mode': self.mode.get(),
                 'x': self.x_var.get(), 'y': self.y_var.get(),
@@ -803,7 +938,7 @@ class PSDTab(Tab):
         self.logv = tk.BooleanVar()
         ttk.Checkbutton(self.controls, text='Log colour scale',
                         variable=self.logc,
-                        command=self.safe_draw).pack(anchor='w')
+                        command=self._colour_scale_checkbox).pack(anchor='w')
         ttk.Checkbutton(self.controls, text='Log diameter axis',
                         variable=self.logy,
                         command=self.safe_draw).pack(anchor='w')
@@ -832,6 +967,12 @@ class PSDTab(Tab):
     def on_var_changed(self):
         self.safe_draw()
 
+    def _colour_scale_checkbox(self):
+        # the checkbox and the right-click menu set the same thing: the
+        # latest choice wins
+        self.pane.colour_prefs.pop('scale', None)
+        self.safe_draw()
+
     def move(self, step):
         if self.ds is None:
             return
@@ -844,9 +985,15 @@ class PSDTab(Tab):
         if not self.var.get():
             raise ValueError('This dataset has no (time, num_bins) '
                              'distributions.')
+        scale = self.pane.colour_prefs.get('scale')
+        if scale:  # chosen from the colour bar menu: keep the checkbox true
+            self.logc.set(scale == 'log')
         self.axes = plots.plot_psd(self.pane.figure, self.ds, self.var.get(),
                                    self.time_index, self.logc.get(),
                                    self.logy.get(), self.logv.get())
+
+    def plot_key(self):
+        return (self.ds_var.get(), self.var.get())
 
     def get_state(self):
         return {'dataset': self.ds_var.get(), 'var': self.var.get(),
@@ -939,6 +1086,53 @@ class InfoTab(Tab):
 
 
 # ---------------------------------------------------------------------------
+class LimitsDialog(tk.Toplevel):
+    """Asks for the colour limits; an empty box means automatic."""
+
+    def __init__(self, master, vmin, vmax, shown):
+        super().__init__(master)
+        self.title('Colour limits')
+        self.transient(master.winfo_toplevel())
+        self.result = None
+        self.vmin = tk.StringVar(value='' if vmin is None else '%g' % vmin)
+        self.vmax = tk.StringVar(value='' if vmax is None else '%g' % vmax)
+        for row, (text, var) in enumerate((('Minimum', self.vmin),
+                                           ('Maximum', self.vmax))):
+            ttk.Label(self, text=text).grid(row=row, column=0, padx=8,
+                                            pady=4, sticky='w')
+            ttk.Entry(self, textvariable=var, width=14).grid(
+                row=row, column=1, padx=8)
+        ttk.Label(self, text='Now showing %g to %g. Leave a box empty for '
+                  'automatic.' % shown, style='Muted.TLabel').grid(
+            row=2, column=0, columnspan=2, padx=8, pady=(4, 0))
+        btns = ttk.Frame(self)
+        btns.grid(row=3, column=0, columnspan=2, pady=8)
+        ttk.Button(btns, text='OK', command=self.ok).pack(side='left',
+                                                          padx=4)
+        ttk.Button(btns, text='Cancel', command=self.destroy).pack(
+            side='left')
+        self.grab_set()
+
+    def ok(self):
+        values = []
+        for var in (self.vmin, self.vmax):
+            text = var.get().strip()
+            try:
+                values.append(float(text) if text else None)
+            except ValueError:
+                messagebox.showerror('Colour limits', "'%s' is not a number."
+                                     % text, parent=self)
+                return
+        lo, hi = values
+        if lo is not None and hi is not None and lo >= hi:
+            messagebox.showerror('Colour limits', 'The minimum must be below '
+                                 'the maximum.', parent=self)
+            return
+        self.result = (lo, hi)
+        self.destroy()
+
+
+# ---------------------------------------------------------------------------
 class LabelEditor(tk.Toplevel):
     """Dialog to edit the figure title and the titles/labels of each plot."""
 
@@ -1005,6 +1199,9 @@ class LabelEditor(tk.Toplevel):
                 row[field] = self.vars[(info['index'], field)].get()
             rows.append(row)
         drafts.apply_text(self.pane.figure, self.suptitle.get(), rows)
+        for row in rows:
+            if row['kind'] == drafts.COLORBAR:
+                self.pane.colour_prefs['label'] = row['ylabel']
         self.pane.canvas.draw_idle()
 
     def ok(self):
@@ -1511,7 +1708,8 @@ class App(tk.Tk):
         names = tab.draft_datasets(state)
         drafts.save_draft(path, self.notebook.tab(tab, 'text'), state,
                           tab.pane.figure, names,
-                          {n: self.session.source_of(n) for n in names})
+                          {n: self.session.source_of(n) for n in names},
+                          tab.pane.colour_prefs)
 
     def load_draft(self, path, on_loaded=None):
         """
@@ -1545,6 +1743,9 @@ class App(tk.Tk):
         def apply():
             self.notebook.select(tab)
             tab.set_state(draft['settings'])
+            tab.pane.colour_prefs = dict(draft['colour'])
+            tab._plot_key = tab.plot_key()  # keep the saved limits/label
+            tab.safe_draw()
             drafts.restore(tab.pane.figure, draft['figure'])
             # Back/Home return to the full view, not the loaded zoom
             tab.pane.toolbar.push_current()
@@ -1928,69 +2129,177 @@ class App(tk.Tk):
         ttk.Button(row, text='Run', command=run).pack(side='left', padx=4)
         ttk.Button(row, text='Cancel', command=win.destroy).pack(side='left')
 
+    def _psd_candidates(self):
+        """Particle datasets that size distributions can be made from."""
+        return [n for n in self.session.names((model.WAVEFORM, model.TABLE))
+                if 'DateTimeWaveUTC' in self.session.get(n).variables
+                and (model.has_sizes(self.session.get(n))
+                     or model.is_intermediate(self.session.get(n)))]
+
     def cmd_psd(self):
-        parts = [n for n in self.session.names((model.WAVEFORM, model.TABLE))
-                 if 'DateTimeWaveUTC' in self.session.get(n).variables
-                 and (model.has_sizes(self.session.get(n))
-                      or model.is_intermediate(self.session.get(n)))]
         hks = [n for n in self.session.names((model.TIMESERIES,))
                if 'Timestamp' in self.session.get(n).variables]
-        if not parts or not hks:
+        if not hks:
             messagebox.showinfo(
                 'Size distributions',
-                'This needs a particle dataset (processed waveforms, or an '
-                'intermediate .dat file, which is calibrated automatically) '
-                'and a housekeeping (.hk) dataset.')
+                'This needs a housekeeping (.hk) dataset. Open one first.')
             return
         config = self._need_config()
         if config is None:
             return
-        opts = self._psd_dialog(parts, hks)
+        opts = self._psd_dialog(hks)
         if opts is None:
             return
-        part, hk, interval = opts
+        parts, hk, interval = opts
+        if isinstance(parts, str):
+            parts = [parts]
         cal = self.session.active_calibration()
         recipe = model.recipe_psd(
-            self.session.source_of(part), self.session.source_of(hk),
-            self.session.config_path, self.session.calibration_path,
-            interval)
+            [self.session.source_of(p) for p in parts],
+            self.session.source_of(hk), self.session.config_path,
+            self.session.calibration_path, interval)
+        label = parts[0] + (' +%d more' % (len(parts) - 1)
+                            if len(parts) > 1 else '')
+        datasets = [self.session.get(p) for p in parts]
         self.run_task(
-            'Computing size distributions (calibration: %s)...' %
-            self.session.calibration_name(),
+            'Computing size distributions from %d particle dataset(s) '
+            '(calibration: %s)...' % (len(parts),
+                                      self.session.calibration_name()),
             lambda: model.process_size_distributions(
-                self.session.get(part), self.session.get(hk), config,
-                interval, cal),
+                datasets, self.session.get(hk), config, interval, cal,
+                self.report),
             lambda res: self.show_dataset(self.session.add(
-                part + ' (size distributions)', self._tag(res), recipe)))
+                label + ' (size distributions)', self._tag(res), recipe)))
 
-    def _psd_dialog(self, parts, hks):
-        win = tk.Toplevel(self)
-        win.title('Size distributions')
-        win.transient(self)
-        pv, hv = tk.StringVar(value=parts[-1]), tk.StringVar(value=hks[-1])
-        iv = tk.IntVar(value=60)
-        for i, (text, var, vals) in enumerate(
-                (('Particle data', pv, parts), ('Housekeeping data', hv, hks))):
-            ttk.Label(win, text=text).grid(row=i, column=0, padx=8, pady=4,
-                                           sticky='w')
-            ttk.Combobox(win, textvariable=var, values=vals, width=40,
-                         state='readonly').grid(row=i, column=1, padx=8)
-        ttk.Label(win, text='Averaging interval [s]').grid(
-            row=2, column=0, padx=8, pady=4, sticky='w')
-        ttk.Spinbox(win, from_=1, to=86400, textvariable=iv, width=8).grid(
-            row=2, column=1, padx=8, sticky='w')
-        out = {}
+    def _psd_dialog(self, hks):
+        """Asks which particle datasets (one or several, joined in time),
+        which housekeeping dataset and which averaging interval to use."""
+        preselect = [n for n in self.selected_names()
+                     if n in self._psd_candidates()]
+        dialog = PSDDialog(self, hks, preselect)
+        self.wait_window(dialog)
+        return dialog.result
 
-        def ok():
-            out['v'] = (pv.get(), hv.get(), int(iv.get()))
-            win.destroy()
-        row = ttk.Frame(win)
-        row.grid(row=3, column=0, columnspan=2, pady=8)
-        ttk.Button(row, text='OK', command=ok).pack(side='left', padx=4)
-        ttk.Button(row, text='Cancel', command=win.destroy).pack(side='left')
-        win.grab_set()
-        self.wait_window(win)
-        return out.get('v')
+
+class PSDDialog(tk.Toplevel):
+    """Choice of particle datasets (several allowed), housekeeping dataset
+    and averaging interval for the size distributions."""
+
+    def __init__(self, app, hks, preselect=()):
+        super().__init__(app)
+        self.app = app
+        self.title('Size distributions')
+        self.transient(app)
+        self.result = None
+        self.candidates = []
+        ttk.Label(self, text='Particle data: select one or several (Shift/'
+                  'Ctrl-click). They are joined in time.').grid(
+            row=0, column=0, columnspan=3, padx=8, pady=(8, 2), sticky='w')
+        frame = ttk.Frame(self)
+        frame.grid(row=1, column=0, columnspan=2, padx=8, sticky='nsew')
+        self.listbox = tk.Listbox(frame, selectmode='extended', height=8,
+                                  width=62, exportselection=False)
+        sb = ttk.Scrollbar(frame, command=self.listbox.yview)
+        self.listbox.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        self.listbox.pack(side='left', fill='both', expand=True)
+        self.listbox.bind('<<ListboxSelect>>', lambda e: self._count())
+        side = ttk.Frame(self)
+        side.grid(row=1, column=2, padx=8, sticky='n')
+        ttk.Button(side, text='Add .dat files...',
+                   command=self.add_dialog).pack(fill='x')
+        ttk.Button(side, text='Select all', command=self.select_all).pack(
+            fill='x', pady=(4, 0))
+        self.count = ttk.Label(self, text='', style='Muted.TLabel')
+        self.count.grid(row=2, column=0, columnspan=3, padx=8, sticky='w')
+
+        self.hk = tk.StringVar(value=hks[-1])
+        ttk.Label(self, text='Housekeeping data').grid(
+            row=3, column=0, padx=8, pady=(8, 2), sticky='w')
+        ttk.Combobox(self, textvariable=self.hk, values=list(hks), width=58,
+                     state='readonly').grid(row=3, column=1, columnspan=2,
+                                            padx=8, pady=(8, 2), sticky='w')
+        self.interval = tk.IntVar(value=60)
+        ttk.Label(self, text='Averaging interval [s]').grid(
+            row=4, column=0, padx=8, pady=2, sticky='w')
+        ttk.Spinbox(self, from_=1, to=86400, textvariable=self.interval,
+                    width=8).grid(row=4, column=1, padx=8, sticky='w')
+        btns = ttk.Frame(self)
+        btns.grid(row=5, column=0, columnspan=3, pady=10)
+        ttk.Button(btns, text='OK', command=self.ok).pack(side='left',
+                                                          padx=4)
+        ttk.Button(btns, text='Cancel', command=self.destroy).pack(
+            side='left')
+        self.refresh(preselect or None)
+        self.grab_set()
+
+    def refresh(self, select=None):
+        """Re-lists the candidates, selecting ``select`` (default: keep the
+        current selection, or the newest dataset)."""
+        keep = select if select is not None else self.selected()
+        self.candidates = self.app._psd_candidates()
+        self.listbox.delete(0, 'end')
+        for name in self.candidates:
+            self.listbox.insert('end', name)
+        chosen = [n for n in (keep or []) if n in self.candidates]
+        if not chosen and self.candidates:
+            chosen = [self.candidates[-1]]
+        for n in chosen:
+            self.listbox.selection_set(self.candidates.index(n))
+        self._count()
+
+    def selected(self):
+        return [self.candidates[i] for i in self.listbox.curselection()]
+
+    def select_all(self):
+        self.listbox.selection_set(0, 'end')
+        self._count()
+
+    def _count(self):
+        n = len(self.selected())
+        self.count.configure(text='%d of %d particle dataset(s) selected' % (
+            n, len(self.candidates)))
+
+    def add_dialog(self):
+        paths = filedialog.askopenfilenames(
+            parent=self, title='Add intermediate particle .dat files',
+            filetypes=[('Igor .dat', '*.dat'), ('All files', '*.*')])
+        if paths:
+            errors = self.add_paths(paths)
+            if errors:
+                messagebox.showerror('Add .dat files', '\n'.join(errors),
+                                     parent=self)
+
+    def add_paths(self, paths):
+        """Opens particle .dat files as datasets and selects them together
+        with the current selection. Returns a list of error messages."""
+        added, errors = [], []
+        for path in paths:
+            try:
+                if model.detect_dat_type(path) != 'particle':
+                    raise ValueError("'%s' is not a particle .dat file." %
+                                     os.path.basename(path))
+                ds = model.load_dat(path, 'particle')
+                if not model.is_intermediate(ds):
+                    raise ValueError("'%s' has no peak statistics." %
+                                     os.path.basename(path))
+            except (ValueError, OSError) as exc:
+                errors.append(str(exc))
+                continue
+            added.append(self.app.session.add(
+                os.path.basename(path), ds,
+                model.recipe_open_dat([path], 'particle')))
+        self.refresh(self.selected() + added)
+        return errors
+
+    def ok(self):
+        parts = self.selected()
+        if not parts:
+            messagebox.showinfo('Size distributions', 'Select at least one '
+                                'particle dataset.', parent=self)
+            return
+        self.result = (parts, self.hk.get(), int(self.interval.get()))
+        self.destroy()
 
 
 def launch(paths=()):
